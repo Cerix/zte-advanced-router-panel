@@ -66,3 +66,12 @@ test("PCI is hex for the main cell, decimal in CA and neighbour lists", () => {
   assert.deepEqual(cells.parseLteCells(d).map((c) => c.pci), [210, 210]);
   assert.deepEqual(cells.parseNeighbors("1300,210,-10,-90,-60;")[0], { arfcn: 1300, pci: 210, rsrq: "-10", rsrp: "-90" });
 });
+
+test("leftover aggregation data does not hide the active band", () => {
+  const d = { network_type: "ENDC", wan_active_band: "LTE BAND 20", wan_active_channel: "6300", lte_pci: "D2", wan_lte_ca: "ca_deconfigured",
+    lte_ca_pcell_band: "3", lte_ca_pcell_bandwidth: "20.0", lte_multi_ca_scell_info: "1,210,1,1,300,20.0;" };
+  const [main, ...others] = cells.parseLteCells(d);
+  assert.equal(main.band, "B20");
+  assert.doesNotMatch(String(main.bandwidth), /20/);
+  assert.equal(others.length, 0);
+});

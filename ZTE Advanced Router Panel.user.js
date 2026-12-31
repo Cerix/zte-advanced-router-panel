@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         ZTE Advanced Router Panel
 // @namespace    Cerix
-// @version      2026-v6.2.3
+// @version      2026-v6.2.4
 // @description  ZTE signal monitor: eNodeB, signal history, BTS scan, band lock, cell lock, bridge mode, DNS, NR CA, SMS, traffic stats, device info
 // @author       Cerix
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxNTU3YjAiLz48ZyBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS13aWR0aD0iNSI+PHBhdGggZD0iTTIzIDI1YTEyLjcgMTIuNyAwIDAgMSAxOCAwIiBzdHJva2U9IiNmZmYiLz48cGF0aCBkPSJNMTUuNSAxN2EyMy4zIDIzLjMgMCAwIDEgMzMgMCIgc3Ryb2tlPSIjZmY3YTJmIi8+PC9nPjxwYXRoIGQ9Ik0zMiAzMXYxMCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxyZWN0IHg9IjkiIHk9IjM4IiB3aWR0aD0iNDYiIGhlaWdodD0iMTciIHJ4PSI1IiBmaWxsPSIjZmZmIi8+PGNpcmNsZSBjeD0iMTguNSIgY3k9IjQ2LjUiIHI9IjMuNSIgZmlsbD0iIzFmYTg0ZiIvPjxwYXRoIGQ9Ik0yOSA0Ni41aDE3IiBzdHJva2U9IiMxNTU3YjAiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PC9zdmc+
@@ -20,7 +20,7 @@
 (() => {
   // src/config.js
   var CFG = {
-    version: false ? "dev" : "2026-v6.2.3",
+    version: false ? "dev" : "2026-v6.2.4",
     // set by build.mjs
     bmac: true,
     // false hides the Buy Me a Coffee banner
@@ -573,16 +573,20 @@ gps_lat gps_lon
   }
   function parseLteCells(d) {
     if (!networkFlags(d.network_type).lte) return [];
+    const active = /LTE BAND (\d+)/i.exec(d.wan_active_band || "")?.[1];
+    const caBand = (d.lte_ca_pcell_band || "").replace(/\D/g, "");
+    const stale = Boolean(active && caBand && active !== caBand);
     const cells = [{
       pci: hex(d.lte_pci),
-      band: `B${(d.lte_ca_pcell_band || d.lte_band || d.wan_active_band || "").replace(/\D/g, "") || "??"}`,
+      band: `B${active || caBand || (d.lte_band || d.wan_active_band || "").replace(/\D/g, "") || "??"}`,
       arfcn: d.wan_active_channel || d.lte_ca_pcell_freq || "",
-      bandwidth: mhz(d.lte_ca_pcell_bandwidth || d.bandwidth),
+      bandwidth: mhz(!stale && d.lte_ca_pcell_bandwidth || d.bandwidth),
       rssi: d.lte_rssi || "",
       rsrp: [d.lte_rsrp_1 || d.lte_rsrp, d.lte_rsrp_2, d.lte_rsrp_3, d.lte_rsrp_4].map((v) => v || ""),
       sinr: [d.lte_snr_1 || d.lte_snr, d.lte_snr_2, d.lte_snr_3, d.lte_snr_4].map((v) => v || ""),
       rsrq: d.lte_rsrq || ""
     }];
+    if (stale || d.wan_lte_ca === "ca_deconfigured") return cells;
     const signals = (d.lte_multi_ca_scell_sig_info || "").split(";").filter(Boolean);
     (d.lte_multi_ca_scell_info || "").split(";").filter(Boolean).forEach((entry, i) => {
       const p = entry.split(",");

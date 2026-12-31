@@ -30,16 +30,21 @@ export function parseCellId(cellId) {
 /** lte_pci is hex, but the PCIs inside the CA and neighbour lists are decimal. */
 export function parseLteCells(d) {
   if (!networkFlags(d.network_type).lte) return [];
+  // The lte_ca_* fields keep their old values when aggregation ends: the active band wins.
+  const active = /LTE BAND (\d+)/i.exec(d.wan_active_band || "")?.[1];
+  const caBand = (d.lte_ca_pcell_band || "").replace(/\D/g, "");
+  const stale = Boolean(active && caBand && active !== caBand);
   const cells = [{
     pci: hex(d.lte_pci),
-    band: `B${(d.lte_ca_pcell_band || d.lte_band || d.wan_active_band || "").replace(/\D/g, "") || "??"}`,
+    band: `B${active || caBand || (d.lte_band || d.wan_active_band || "").replace(/\D/g, "") || "??"}`,
     arfcn: d.wan_active_channel || d.lte_ca_pcell_freq || "",
-    bandwidth: mhz(d.lte_ca_pcell_bandwidth || d.bandwidth),
+    bandwidth: mhz((!stale && d.lte_ca_pcell_bandwidth) || d.bandwidth),
     rssi: d.lte_rssi || "",
     rsrp: [d.lte_rsrp_1 || d.lte_rsrp, d.lte_rsrp_2, d.lte_rsrp_3, d.lte_rsrp_4].map((v) => v || ""),
     sinr: [d.lte_snr_1 || d.lte_snr, d.lte_snr_2, d.lte_snr_3, d.lte_snr_4].map((v) => v || ""),
     rsrq: d.lte_rsrq || "",
   }];
+  if (stale || d.wan_lte_ca === "ca_deconfigured") return cells;
   const signals = (d.lte_multi_ca_scell_sig_info || "").split(";").filter(Boolean);
   (d.lte_multi_ca_scell_info || "").split(";").filter(Boolean).forEach((entry, i) => {
     const p = entry.split(",");
