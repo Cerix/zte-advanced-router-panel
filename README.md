@@ -64,13 +64,26 @@ The panel has a light and a dark theme, can be dragged and minimized, and rememb
 ## Installation
 
 1. Install one of the userscript managers above.
-2. Open **[ZTE Advanced Router Panel.user.js](https://github.com/Cerix/zte-advanced-router-panel/raw/main/ZTE%20Advanced%20Router%20Panel.user.js)** and confirm the installation.  
-   If nothing pops up, create a new script in the manager and paste the whole content of the file.
+2. In Violentmonkey open the dashboard, press **+ → Install from URL** and paste this address:
+
+   ```
+   https://github.com/Cerix/zte-advanced-router-panel/raw/main/ZTE%20Advanced%20Router%20Panel.user.js
+   ```
+
+   In Tampermonkey use **Utilities → Import from URL**, or just
+   [open the link](https://github.com/Cerix/zte-advanced-router-panel/raw/main/ZTE%20Advanced%20Router%20Panel.user.js).
 3. Open your router's page, for example [http://192.168.192.1](http://192.168.192.1).
 4. Log in: the panel appears in the top-left corner.
 
-**Updating from an older version:** replace the old script instead of adding a second one, then reload the
-router page. The version is shown at the bottom of the panel.
+### Automatic updates
+
+Installed from that address, the script **updates by itself** when a new version is published: Violentmonkey checks
+periodically, or right away with the update button next to the script. Reload the router page afterwards; the version is
+shown at the bottom of the panel.
+
+- **Pasted the code by hand?** Delete that copy and install from the address above, otherwise it may not update.
+  Your eNodeB list, learned cells and preferences are kept.
+- Do not edit the script inside the manager: edited scripts may be skipped by automatic updates.
 
 > **Tip:** use **🔑 Auto login** in the Advanced section to log in automatically on every visit. It stores a hash of the password in the browser (localStorage). The hash is enough to log in to the router, so do not use it on a shared computer.
 
