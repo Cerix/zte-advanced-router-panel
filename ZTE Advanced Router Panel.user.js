@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         ZTE Advanced Router Panel
 // @namespace    Cerix
-// @version      2026-v5.14
-// @description  ZTE signal monitor: eNodeB, BTS scan, force-connect, band lock, cell lock, bridge mode, DNS, NR CA, traffic stats, device info, GPS
+// @version      2026-v6.2.2
+// @description  ZTE signal monitor: eNodeB, signal history, BTS scan, band lock, cell lock, bridge mode, DNS, NR CA, SMS, traffic stats, device info
 // @author       Cerix
 // @match        http://192.168.192.1/*
 // @match        http://192.168.0.1/*
@@ -11,3055 +11,2224 @@
 // @match        http://192.168.254.1/*
 // @grant        none
 // @run-at       document-idle
+// @noframes
 // ==/UserScript==
 
-(function () {
-  "use strict";
+// GENERATED FILE - do not edit. Sources are in src/, build with "npm run build".
 
-  // ─────────────────────────────────────────────
-  //  CONFIGURATION
-  // ─────────────────────────────────────────────
+(() => {
+  // src/config.js
   var CFG = {
-    version: "2026-v5.14",
+    version: false ? "dev" : "2026-v6.2.2",
+    // set by build.mjs
     bmac: true,
-    pollInterval: 1000,
-    trafficPollInterval: 2000,
-    devicePollInterval: 60000,
-    logoutPrevention: 60000,
-    initRetryInterval: 250,
-    maxInitRetries: 200,
-    toastDuration: 4000,
-    scanInterval: 3000,
-    scanTotalTime: 18000,
-    ajaxTimeout: 10000,
-    // "page"    = use the router page's own window.SHA256 (= paswordAlgorithmsCookie in service.js)
-    // "builtin" = use our embedded SHA256 (also returns UPPERCASE output)
-    sha_mode: "page",
-    // true = log intermediate login values to console (ph, LD, RD, password, AD)
-    debug_login: false,
-    // true = automatically reveal hidden router menus on every page, even after navigation
-    show_hidden_default: true,
-    // Hours between automatic IP reassignment (Very/Wind SIMs reconnect every 4h).
-    // Set to 0 to disable the countdown display.
-    ip_cycle_hours: 4,
+    // false hides the Buy Me a Coffee banner
+    signalInterval: 1e3,
+    trafficInterval: 2e3,
+    deviceInterval: 6e4,
+    keepAliveInterval: 6e4,
+    loginCheckInterval: 2e3,
+    ajaxTimeout: 1e4,
+    toastDuration: 4e3,
+    scanInterval: 3e3,
+    scanTotalTime: 18e3,
+    historySamples: 600,
+    // 10 minutes at one sample per second
+    showHiddenDefault: true,
+    // Hours between automatic IP reassignment (Very/WindTre SIMs reconnect every 4h).
+    // 0 disables the countdown.
+    ipCycleHours: 4
   };
 
-  // ─────────────────────────────────────────────
-  //  SIGINFO — Router API fields
-  // ─────────────────────────────────────────────
-  var SIGINFO =
-    "wan_active_band,wan_active_channel,wan_lte_ca,wan_apn,wan_ipaddr," +
-    "cell_id,dns_mode,prefer_dns_manual,standby_dns_manual,network_type," +
-    "network_provider_fullname,rmcc,rmnc,ip_passthrough_enabled,bandwidth,tx_power," +
-    "rscp_1,ecio_1,rscp_2,ecio_2,rscp_3,ecio_3,rscp_4,ecio_4," +
-    "ngbr_cell_info,lte_multi_ca_scell_info,lte_multi_ca_scell_sig_info," +
-    "lte_band,lte_rsrp,lte_rsrq,lte_rssi,lte_snr," +
-    "lte_ca_pcell_band,lte_ca_pcell_freq,lte_ca_pcell_bandwidth," +
-    "lte_ca_scell_band,lte_ca_scell_bandwidth," +
-    "lte_rsrp_1,lte_rsrp_2,lte_rsrp_3,lte_rsrp_4," +
-    "lte_snr_1,lte_snr_2,lte_snr_3,lte_snr_4," +
-    "lte_pci,lte_pci_lock,lte_earfcn_lock,lte_band_lock," +
-    "5g_rx0_rsrp,5g_rx1_rsrp,Z5g_rsrp,Z5g_rsrq,Z5g_SINR," +
-    "nr5g_cell_id,nr5g_pci,nr5g_action_channel,nr5g_action_band,nr5g_action_nsa_band," +
-    "nr_ca_pcell_band,nr_ca_pcell_freq,nr_multi_ca_scell_info," +
-    "nr5g_sa_band_lock,nr5g_nsa_band_lock," +
-    "nr5g_nsa_bandwidth,Z5g_rssi," +
-    "pm_sensor_ambient,pm_sensor_mdm,pm_sensor_5g,pm_sensor_pa1,wifi_chip_temp";
-
-  var TRAFFICINFO =
-    "realtime_tx_thrpt,realtime_rx_thrpt,realtime_tx_bytes,realtime_rx_bytes," +
-    "realtime_time,monthly_tx_bytes,monthly_rx_bytes,monthly_time,date_month";
-
-  var DEVICEINFO =
-    "modem_main_state,pin_status,imsi,msisdn,imei,wa_inner_version," +
-    "hardware_version,web_version,mac_address,lan_ipaddr,ipv6_wan_ipaddr," +
-    "opms_wan_mode,pdp_type,lan_domain,gps_lat,gps_lon";
-
-  // ─────────────────────────────────────────────
-  //  GLOBAL STATE
-  // ─────────────────────────────────────────────
-  var S = (window._ZTE_STATE = {
-    is_mc888: false,
-    is_mc889: false,
-    logged_in_as_developer: false,
-    hash_fn: null,
-    init_done: false,
+  // src/state.js
+  var state = {
     signal: {},
     traffic: {},
     device: {},
-    init_retry_count: 0,
-    scan_running: false,
-    scan_results: {},
-    scan_timer_id: null,
-    scan_stop_id: null,
-  });
+    loggedIn: false
+  };
 
-  // ─────────────────────────────────────────────
-  //  UTILITY — eNodeB
-  //  In LTE: ECI (28bit) = eNodeB_ID (20bit) << 8 | Cell_ID (8bit)
-  //  So: eNodeB = Math.floor(cell_id_dec / 256)
-  // ─────────────────────────────────────────────
-  function calc_enodeb(cell_id_str) {
-    if (!cell_id_str || cell_id_str === "") return null;
-    var n =
-      /^[0-9a-fA-F]+$/.test(cell_id_str) && !/^\d+$/.test(cell_id_str)
-        ? parseInt(cell_id_str, 16)
-        : parseInt(cell_id_str, 10);
-    if (isNaN(n) || n <= 0) return null;
-    return Math.floor(n / 256);
-  }
-
-  function cell_id_within_enodeb(cell_id_str) {
-    var n = parseInt(cell_id_str, 10);
-    if (isNaN(n)) return null;
-    return n % 256;
-  }
-
-  // ─────────────────────────────────────────────
-  //  TOAST NOTIFICATIONS (stacking queue)
-  // ─────────────────────────────────────────────
-  var toastQueue = [];
-  var toastGap = 8;
-
-  function repositionToasts() {
-    var top = 18;
-    for (var i = 0; i < toastQueue.length; i++) {
-      toastQueue[i].style.top = top + "px";
-      top += toastQueue[i].offsetHeight + toastGap;
+  // src/lib/poll.js
+  var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  async function poll(fn, interval) {
+    for (; ; ) {
+      try {
+        await fn();
+      } catch (err) {
+        console.warn("[ZTE] poll:", err.message);
+      }
+      await sleep(document.hidden ? Math.max(interval, 5e3) : interval);
     }
   }
 
-  function removeToast(el) {
-    var idx = toastQueue.indexOf(el);
-    if (idx > -1) toastQueue.splice(idx, 1);
-    if (el.parentNode) el.remove();
-    repositionToasts();
+  // src/lib/sha256.js
+  var K = new Uint32Array([
+    1116352408,
+    1899447441,
+    3049323471,
+    3921009573,
+    961987163,
+    1508970993,
+    2453635748,
+    2870763221,
+    3624381080,
+    310598401,
+    607225278,
+    1426881987,
+    1925078388,
+    2162078206,
+    2614888103,
+    3248222580,
+    3835390401,
+    4022224774,
+    264347078,
+    604807628,
+    770255983,
+    1249150122,
+    1555081692,
+    1996064986,
+    2554220882,
+    2821834349,
+    2952996808,
+    3210313671,
+    3336571891,
+    3584528711,
+    113926993,
+    338241895,
+    666307205,
+    773529912,
+    1294757372,
+    1396182291,
+    1695183700,
+    1986661051,
+    2177026350,
+    2456956037,
+    2730485921,
+    2820302411,
+    3259730800,
+    3345764771,
+    3516065817,
+    3600352804,
+    4094571909,
+    275423344,
+    430227734,
+    506948616,
+    659060556,
+    883997877,
+    958139571,
+    1322822218,
+    1537002063,
+    1747873779,
+    1955562222,
+    2024104815,
+    2227730452,
+    2361852424,
+    2428436474,
+    2756734187,
+    3204031479,
+    3329325298
+  ]);
+  var rotr = (x, n) => x >>> n | x << 32 - n;
+  function sha256(text2) {
+    const msg = new TextEncoder().encode(text2);
+    const data = new Uint8Array(Math.ceil((msg.length + 9) / 64) * 64);
+    data.set(msg);
+    data[msg.length] = 128;
+    const view = new DataView(data.buffer);
+    view.setUint32(data.length - 8, Math.floor(msg.length / 536870912));
+    view.setUint32(data.length - 4, msg.length * 8);
+    const H2 = new Uint32Array([
+      1779033703,
+      3144134277,
+      1013904242,
+      2773480762,
+      1359893119,
+      2600822924,
+      528734635,
+      1541459225
+    ]);
+    const W2 = new Uint32Array(64);
+    for (let off = 0; off < data.length; off += 64) {
+      for (let i = 0; i < 16; i++) W2[i] = view.getUint32(off + i * 4);
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(W2[i - 15], 7) ^ rotr(W2[i - 15], 18) ^ W2[i - 15] >>> 3;
+        const s1 = rotr(W2[i - 2], 17) ^ rotr(W2[i - 2], 19) ^ W2[i - 2] >>> 10;
+        W2[i] = W2[i - 16] + s0 + W2[i - 7] + s1;
+      }
+      let [a, b, c, d, e, f, g, h2] = H2;
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const t1 = h2 + S1 + (e & f ^ ~e & g) + K[i] + W2[i] | 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const t2 = S0 + (a & b ^ a & c ^ b & c) | 0;
+        h2 = g;
+        g = f;
+        f = e;
+        e = d + t1 | 0;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2 | 0;
+      }
+      [a, b, c, d, e, f, g, h2].forEach((v, i) => {
+        H2[i] += v;
+      });
+    }
+    return Array.from(H2, (v) => v.toString(16).padStart(8, "0")).join("").toUpperCase();
   }
 
-  function toast(msg, type) {
-    var colors = {
-      info: "#1976D2",
-      ok: "#388E3C",
-      warn: "#F57C00",
-      error: "#D32F2F",
+  // src/router/api.js
+  var GET_URL = "/goform/goform_get_cmd_process";
+  var SET_URL = "/goform/goform_set_cmd_process";
+  async function request(url, options = {}) {
+    const res = await fetch(url, {
+      ...options,
+      cache: "no-store",
+      credentials: "same-origin",
+      signal: AbortSignal.timeout(CFG.ajaxTimeout),
+      headers: { "X-Requested-With": "XMLHttpRequest", ...options.headers }
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text2 = await res.text();
+    try {
+      return JSON.parse(text2);
+    } catch {
+      throw new Error("Unexpected answer from the router");
+    }
+  }
+  function get(cmd) {
+    return query({ multi_data: "1", cmd });
+  }
+  function query(params) {
+    return request(`${GET_URL}?${new URLSearchParams({ isTest: "false", ...params, _: Date.now() })}`);
+  }
+  async function rawPost(params) {
+    return request(SET_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" },
+      body: new URLSearchParams({ isTest: "false", ...params }).toString()
+    });
+  }
+  async function getAdToken() {
+    const { wa_inner_version: wa = "", cr_version: cr = "", RD } = await get("wa_inner_version,cr_version,RD");
+    if (!wa || !RD) throw new Error("Could not get the AD token");
+    return sha256(sha256(wa + cr) + RD);
+  }
+  var queue = Promise.resolve();
+  function send(goformId, params = {}) {
+    const run = async () => {
+      const answer = await rawPost({ goformId, ...params, AD: await getAdToken() });
+      if (answer.result !== "success") {
+        throw new Error(`${goformId}: router answered ${JSON.stringify(answer.result ?? answer)}`);
+      }
+      return answer;
     };
-    var el = document.createElement("div");
-    el.style.cssText =
-      "position:fixed;top:18px;right:18px;z-index:2147483647;" +
-      "background:" +
-      colors[type || "info"] +
-      ";color:#fff;" +
-      "padding:12px 20px;border-radius:8px;font-family:Segoe UI,Verdana,sans-serif;" +
-      "font-size:13px;box-shadow:0 4px 15px rgba(0,0,0,.25);max-width:360px;" +
-      "word-wrap:break-word;transition:opacity .3s, top .3s ease-out;";
-    el.textContent = msg;
-    document.body.appendChild(el);
-
-    // Add to queue and reposition
-    toastQueue.push(el);
-    repositionToasts();
-
-    setTimeout(function () {
-      el.style.opacity = "0";
-      setTimeout(function () {
-        removeToast(el);
-      }, 350);
-    }, CFG.toastDuration);
+    const result = queue.then(run);
+    queue = result.catch(() => {
+    });
+    return result;
   }
 
-  // ─────────────────────────────────────────────
-  //  COOKIES
-  // ─────────────────────────────────────────────
-  var cookies = {
-    get: function (n) {
-      var b = document.cookie.match("(^|;)\\s*" + n + "\\s*=\\s*([^;]+)");
-      return b ? b.pop() : null;
+  // src/router/fields.js
+  var SIGNAL_FIELDS = `
+loginfo wan_active_band wan_active_channel wan_lte_ca wan_ipaddr cell_id network_type
+network_provider_fullname rmcc rmnc bandwidth tx_power net_select ppp_status
+rscp_1 ecio_1 rscp_2 ecio_2 rscp_3 ecio_3 rscp_4 ecio_4
+ngbr_cell_info lte_multi_ca_scell_info lte_multi_ca_scell_sig_info
+lte_band lte_rsrp lte_rsrq lte_rssi lte_snr
+lte_ca_pcell_band lte_ca_pcell_freq lte_ca_pcell_bandwidth
+lte_rsrp_1 lte_rsrp_2 lte_rsrp_3 lte_rsrp_4 lte_snr_1 lte_snr_2 lte_snr_3 lte_snr_4
+lte_pci lte_pci_lock lte_earfcn_lock lte_band_lock
+5g_rx0_rsrp 5g_rx1_rsrp Z5g_rsrp Z5g_rsrq Z5g_SINR
+nr5g_cell_id nr5g_pci nr5g_action_channel nr5g_action_band nr5g_action_nsa_band
+nr_ca_pcell_band nr_ca_pcell_freq nr_multi_ca_scell_info
+nr5g_sa_band_lock nr5g_nsa_band_lock nr5g_cell_lock nr5g_nsa_bandwidth
+pm_sensor_ambient pm_sensor_mdm pm_sensor_5g pm_sensor_pa1 wifi_chip_temp
+`.trim().split(/\s+/);
+  var TRAFFIC_FIELDS = `
+realtime_tx_thrpt realtime_rx_thrpt realtime_tx_bytes realtime_rx_bytes realtime_time
+monthly_tx_bytes monthly_rx_bytes monthly_time date_month
+`.trim().split(/\s+/);
+  var DEVICE_FIELDS = `
+modem_main_state pin_status imsi sim_imsi msisdn imei wa_inner_version cr_version hardware_version
+web_version mac_address lan_ipaddr ipv6_wan_ipaddr opms_wan_mode pdp_type LocalDomain
+gps_lat gps_lon
+`.trim().split(/\s+/);
+
+  // src/lib/storage.js
+  var PREFIX = "zte_panel_";
+  var storage = {
+    get(key, fallback = null) {
+      try {
+        const raw = localStorage.getItem(PREFIX + key);
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch {
+        return fallback;
+      }
     },
-    set: function (n, v) {
-      document.cookie =
-        n +
-        "=" +
-        v +
-        ";expires=Fri, 31 Dec 9999 23:59:59 GMT;path=/;SameSite=Lax";
+    set(key, value2) {
+      try {
+        localStorage.setItem(PREFIX + key, JSON.stringify(value2));
+      } catch {
+      }
     },
-    del: function (n) {
-      document.cookie = n + "=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT;";
-    },
-  };
-
-  // ─────────────────────────────────────────────
-  //  AJAX with timeout
-  // ─────────────────────────────────────────────
-  function ajax_get(params, ok, fail) {
-    var data = { multi_data: "1" };
-    Object.keys(params).forEach(function (k) {
-      data[k] = params[k];
-    });
-    return window.$.ajax({
-      type: "GET",
-      url: "/goform/goform_get_cmd_process",
-      data: data,
-      dataType: "json",
-      timeout: CFG.ajaxTimeout,
-      success: ok,
-      error:
-        fail ||
-        function () {
-          zte_set_dot("error");
-        },
-    });
-  }
-
-  function ajax_post(data, ok, fail) {
-    return window.$.ajax({
-      type: "POST",
-      url: "/goform/goform_set_cmd_process",
-      data: data,
-      timeout: CFG.ajaxTimeout,
-      success: ok,
-      error:
-        fail ||
-        function () {
-          toast("Router communication error", "error");
-        },
-    });
-  }
-
-  function parse_result(raw) {
-    try {
-      return typeof raw === "object" ? raw : JSON.parse(raw);
-    } catch (e) {
-      return { result: "parse_error" };
-    }
-  }
-
-  function get_ad_token(cb) {
-    ajax_get({ cmd: "wa_inner_version,cr_version,RD" }, function (a) {
-      if (!a || !a.wa_inner_version) {
-        toast("Failed to get AD token", "error");
-        return;
+    remove(key) {
+      try {
+        localStorage.removeItem(PREFIX + key);
+      } catch {
       }
-      var ad = S.hash_fn(S.hash_fn(a.wa_inner_version + a.cr_version) + a.RD).toUpperCase();
-      cb(ad, a);
-    });
-  }
-
-  // ─────────────────────────────────────────────
-  //  AUTH
-  // ─────────────────────────────────────────────
-  function have_hash() {
-    return cookies.get("admin_password_hash") !== null;
-  }
-
-  function check_login(ok, fail) {
-    ajax_get(
-      { cmd: "loginfo" },
-      function (a) {
-        if (a && a.loginfo && a.loginfo.toLowerCase() === "ok") ok && ok();
-        else {
-          // Session expired — reset developer flag too
-          S.logged_in_as_developer = false;
-          fail && fail();
-        }
-      },
-      fail || null,
-    );
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────────
-  //  EXACT formula from service.js (WEB_ATTR_IF_SUPPORT_SHA256 == "2"):
-  //
-  //    ph       = paswordAlgorithmsCookie(rawPassword)         ← no toUpperCase
-  //    password = paswordAlgorithmsCookie(ph + LD)             ← no toUpperCase
-  //    AD       = cookWithRequest(cookWithRequest(rd0+rd1)+RD) ← no toUpperCase
-  //
-  //  where rd0=wa_inner_version, rd1=cr_version
-  //  Letter case is determined by the hash function implementation:
-  //    sha_mode="page"    → router page's window.SHA256 (returns UPPERCASE)
-  //    sha_mode="builtin" → our embedded SHA256 (also returns UPPERCASE)
-  //  In both cases we do NOT add toUpperCase in our code.
-  // ─────────────────────────────────────────────────────────────────────────────
-  function perform_login(successCb, dev_login, save) {
-    dev_login = dev_login || false;
-    save = save || false;
-
-    // ph = hash_fn(rawPassword) — read from cookie if available (already hashed)
-    var ph = have_hash() ? cookies.get("admin_password_hash") : "";
-    if (!ph) {
-      var pw = prompt("Router Password:");
-      if (!pw) return;
-      ph = S.hash_fn(pw); // no toUpperCase — the hash function already returns the correct case
     }
-
-    ajax_get({ cmd: "wa_inner_version,cr_version,RD,LD" }, function (a) {
-      if (!a || !a.RD || !a.LD) {
-        toast("Login failed: could not get router tokens", "error");
-        return;
-      }
-
-      // Exact replica of cookWithRequest(cookWithRequest(rd0+rd1)+RD)
-      var rd_inner = S.hash_fn(a.wa_inner_version + a.cr_version);
-      var ad       = S.hash_fn(rd_inner + a.RD);
-
-      // Exact replica of paswordAlgorithmsCookie(ph + LD)
-      var password = S.hash_fn(ph + a.LD);
-
-      if (CFG.debug_login) {
-        console.group("[ZTE] LOGIN DEBUG — compare with DevTools Network tab");
-        console.log("sha_mode     :", CFG.sha_mode);
-        console.log("goformId     :", dev_login ? "DEVELOPER_OPTION_LOGIN" : "LOGIN");
-        console.log("wa_inner_ver :", a.wa_inner_version);
-        console.log("cr_version   :", a.cr_version);
-        console.log("LD           :", a.LD);
-        console.log("RD           :", a.RD);
-        console.log("ph (SHA256(pw))   :", ph);
-        console.log("rd_inner (SHA(wa+cr)):", rd_inner);
-        console.log("password     :", password);
-        console.log("AD           :", ad);
-        console.groupEnd();
-      }
-
-      ajax_post(
-        {
-          isTest: "false",
-          goformId: dev_login ? "DEVELOPER_OPTION_LOGIN" : "LOGIN",
-          password: password,
-          AD: ad,
-        },
-        function (raw) {
-          var j = parse_result(raw);
-          var r = j.result;
-          var ok = r === "0" || r === 0;
-
-          if (ok) {
-            if (save) cookies.set("admin_password_hash", ph);
-            successCb && successCb();
-          } else {
-            var msg;
-            if (r === "3" || r === 3) {
-              msg = (dev_login ? "Developer login" : "Login") + " failed: wrong password";
-              if (have_hash()) cookies.del("admin_password_hash");
-            } else if (r === "5" || r === 5) {
-              msg = (dev_login ? "Developer login" : "Login") + " failed: session busy, retry";
-            } else {
-              msg = (dev_login ? "Developer login" : "Login") + " failed (code: " + JSON.stringify(r) + ")";
-            }
-            toast(msg, "error");
-          }
-        },
-      );
-    });
-  }
-
-  // ─────────────────────────────────────────────
-  //  DEVELOPER LOGIN GUARD
-  //  The ZTE developer session is a SECOND authentication layer
-  //  on top of the normal admin session. The correct sequence is:
-  //    1. Ensure normal admin session is alive (check_login)
-  //    2. If not → perform normal LOGIN first
-  //    3. Then perform DEVELOPER_OPTION_LOGIN on top
-  //
-  //  S.logged_in_as_developer is reset whenever the admin
-  //  session is found to have expired so the guard re-runs
-  //  the full chain automatically.
-  // ─────────────────────────────────────────────
-  function do_developer_login(cb) {
-    var silent = have_hash(); // se c'è la password salvata non serve il prompt
-    if (!silent) toast("Developer login required — enter password when prompted", "info");
-    perform_login(
-      function () {
-        S.logged_in_as_developer = true;
-        toast("Developer session active ✓", "ok");
-        cb();
-      },
-      true /* dev_login = true */,
-    );
-  }
-
-  function ensure_developer_login(cb) {
-    // Fast path: already have a developer session
-    if (S.logged_in_as_developer) {
-      cb();
-      return;
-    }
-    // Step 1: verify the normal admin session is alive
-    check_login(
-      function () {
-        // Admin session OK → now do developer login on top
-        do_developer_login(cb);
-      },
-      function () {
-        // Admin session expired or missing → re-login as admin first
-        toast("Admin session expired — logging in...", "warn");
-        perform_login(
-          function () {
-            // Admin login restored → now do developer login on top
-            do_developer_login(cb);
-          },
-          false /* normal login */,
-        );
-      },
-    );
-  }
-
-  // Manual developer login button (exposed to UI)
-  window.zte_developer_login = function () {
-    // Reset flag so ensure_developer_login runs the full chain
-    S.logged_in_as_developer = false;
-    ensure_developer_login(function () {
-      toast("Developer session ready", "ok");
-    });
   };
 
-  // Navigate to developer options page
-  window.zte_go_developer_options = function () {
-    window.location.hash = "developer_options";
-    toast("Navigating to Developer Options…", "info");
-  };
-
-  window.zte_enable_auto_login = function () {
-    if (
-      !confirm("Save password as SHA256 hash in a cookie for automatic login?")
-    )
-      return;
-    cookies.del("admin_password_hash");
-    perform_login(
-      function () {
-        toast("Password saved!", "ok");
-      },
-      false,
-      true,
-    );
-  };
-
-  function prevent_logout() {
-    window.$.ajax({
-      type: "GET",
-      url: "/tmpl/network/apn_setting.html?v=" + Math.round(+new Date() / 1000),
-      timeout: 5000,
-    });
+  // src/lib/dom.js
+  var byId = (id) => document.getElementById(`zte_${id}`);
+  function setText(id, value2) {
+    const el = byId(id);
+    const text2 = value2 === void 0 || value2 === null || value2 === "" ? "—" : String(value2);
+    if (el && el.textContent !== text2) el.textContent = text2;
   }
-
-  // ─────────────────────────────────────────────
-  //  CELL INFO CLASSES
-  // ─────────────────────────────────────────────
-  function LteCaCellInfo(
-    pci,
-    band,
-    earfcn,
-    bw,
-    rssi,
-    rsrp1,
-    rsrp2,
-    rsrp3,
-    rsrp4,
-    rsrq,
-    sinr1,
-    sinr2,
-    sinr3,
-    sinr4,
-  ) {
-    this.pci = pci;
-    this.band = band;
-    this.earfcn = earfcn;
-    this.bandwidth = bw;
-    this.rssi = rssi;
-    this.rsrp1 = rsrp1;
-    this.rsrp2 = rsrp2;
-    this.rsrp3 = rsrp3;
-    this.rsrp4 = rsrp4;
-    this.rsrq = rsrq;
-    this.sinr1 = sinr1;
-    this.sinr2 = sinr2;
-    this.sinr3 = sinr3;
-    this.sinr4 = sinr4;
+  function show(id, visible) {
+    const el = byId(id);
+    if (el) el.hidden = !visible;
   }
-
-  function NrCaCellInfo(pci, band, arfcn, bw, rsrp1, rsrp2, rsrq, sinr) {
-    this.pci = pci;
-    this.band = band;
-    this.arfcn = arfcn;
-    this.bandwidth = bw;
-    this.rsrp1 = rsrp1;
-    this.rsrp2 = rsrp2;
-    this.rsrq = rsrq;
-    this.sinr = sinr;
-    this.info_text = "";
-  }
-
-  // ─────────────────────────────────────────────
-  //  PARSE LTE CELLS
-  // ─────────────────────────────────────────────
-  function parse_lte_cells() {
-    var d = S.signal;
-    if (!d.is_lte) return [];
-    var cells = [];
-    var mb = d.lte_ca_pcell_band || d.lte_band || "??";
-    cells.push(
-      new LteCaCellInfo(
-        parseInt(d.lte_pci || "0", 16),
-        "B" + mb,
-        d.lte_ca_pcell_freq || d.wan_active_channel || "",
-        (d.lte_ca_pcell_bandwidth || d.bandwidth || "")
-          .replace("MHz", "")
-          .replace(".0", ""),
-        d.lte_rssi || "",
-        d.lte_rsrp_1 || "",
-        d.lte_rsrp_2 || "",
-        d.lte_rsrp_3 || "",
-        d.lte_rsrp_4 || "",
-        d.lte_rsrq || "",
-        d.lte_snr_1 || "",
-        d.lte_snr_2 || "",
-        d.lte_snr_3 || "",
-        d.lte_snr_4 || "",
-      ),
-    );
-    var si = (d.lte_multi_ca_scell_info || "").split(";").filter(Boolean);
-    var ss = (d.lte_multi_ca_scell_sig_info || "").split(";").filter(Boolean);
-    for (var i = 0; i < si.length; i++) {
-      var info = si[i].split(",");
-      if (info.length < 6) continue;
-      var hs = ss.length > i;
-      var sp = hs ? ss[i].split(",") : [];
-      if (hs && sp.length < 3) continue;
-      cells.push(
-        new LteCaCellInfo(
-          parseInt(info[1] || "0", 16),
-          "B" + info[3],
-          info[4],
-          (info[5] || "").replace(".0", ""),
-          "",
-          (hs ? sp[0] : "").replace("-44.0", "?????"),
-          "",
-          "",
-          "",
-          hs ? sp[1] : "",
-          hs ? sp[2] : "",
-          "",
-          "",
-          "",
-        ),
-      );
+  function h(tag, props = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [key, value2] of Object.entries(props || {})) {
+      if (value2 === void 0 || value2 === null || value2 === false) continue;
+      if (key.startsWith("on")) el.addEventListener(key.slice(2), value2);
+      else if (key === "id") el.id = `zte_${value2}`;
+      else if (key in el && key !== "list" && typeof value2 !== "string") el[key] = value2;
+      else el.setAttribute(key, value2 === true ? "" : value2);
     }
-    return cells;
+    el.append(...children.flat(Infinity).filter((c) => c !== null && c !== void 0 && c !== false));
+    return el;
   }
-
-  // ─────────────────────────────────────────────
-  //  PARSE NR CELLS
-  //  Handles both single 5G cell and NR Carrier Aggregation (NR-CA).
-  //  nr_multi_ca_scell_info format: "idx,pci,?,band,arfcn,bw,?,rsrp1,rsrq,sinr,..." per SCell separated by ";"
-  // ─────────────────────────────────────────────
-  function parse_nr_cells() {
-    var d = S.signal;
-    if (!d.is_5g) return [];
-    if (d.is_5g_nsa && !d.is_5g_nsa_active) return [];
-
-    var rx0 = d._5g_rx0_rsrp || d.Z5g_rsrp || "";
-    var rx1 = d._5g_rx1_rsrp || "";
-    var cells = [];
-
-    // Determine if NR-CA is active: router sets nr_ca_pcell_freq when aggregating
-    // multiple NR component carriers.
-    var has_nr_ca_info = !!(d.nr_ca_pcell_freq && d.nr_ca_pcell_freq !== "");
-    var nr_multi_raw = (d.nr_multi_ca_scell_info || "").trim();
-    var nr_scells_raw = nr_multi_raw
-      ? nr_multi_raw.split(";").filter(Boolean)
-      : [];
-
-    // Only treat as NR-CA if pcell info is present OR there are actual scell entries
-    var is_nr_ca = has_nr_ca_info || nr_scells_raw.length > 0;
-
-    if (!is_nr_ca) {
-      // ── Single NR cell (no CA) ──
-      var nb = d.is_5g_nsa
-        ? "n" + (d.nr5g_action_nsa_band || d.nr5g_action_band || "")
-        : d.nr5g_action_band || "";
-      if (nb === "n" || nb === "n-1" || nb === "") nb = "n??";
-      // Normalise: ensure prefix "n" for NSA bands
-      if (d.is_5g_nsa && !/^n/i.test(nb)) nb = "n" + nb;
-      var bw = d.is_5g_nsa
-        ? (d.nr5g_nsa_bandwidth || "").replace("MHz", "")
-        : (d.bandwidth || "").replace("MHz", "");
-      cells.push(
-        new NrCaCellInfo(
-          parseInt(d.nr5g_pci || "0", 16),
-          nb,
-          d.nr5g_action_channel || "",
-          bw,
-          rx0,
-          rx1,
-          d.Z5g_rsrq || "",
-          (d.Z5g_SINR || "")
-            .replace("-20.0", "?????")
-            .replace("-3276.8", "?????"),
-        ),
-      );
-      return cells;
+  function downloadText(filename, text2, type = "text/plain") {
+    const url = URL.createObjectURL(new Blob([text2], { type }));
+    const a = h("a", { href: url, download: filename });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1e3);
+  }
+  async function copyText(text2) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text2);
+      return true;
     }
-
-    // ── NR Carrier Aggregation ──
-    // Primary cell (PCell)
-    var pb =
-      d.nr_ca_pcell_band ||
-      (d.nr5g_action_band
-        ? /^[nN]/.test(d.nr5g_action_band)
-          ? d.nr5g_action_band
-          : "n" + d.nr5g_action_band
-        : "n??");
-    if (!/^[nN]/.test(pb)) pb = "n" + pb;
-    var pf = d.nr_ca_pcell_freq || d.nr5g_action_channel || "??";
-    var pcell_bw = d.is_5g_nsa
-      ? (d.nr5g_nsa_bandwidth || d.bandwidth || "").replace("MHz", "")
-      : (d.bandwidth || "").replace("MHz", "");
-
-    cells.push(
-      new NrCaCellInfo(
-        parseInt(d.nr5g_pci || "0", 16),
-        pb,
-        pf,
-        pcell_bw,
-        rx0,
-        rx1,
-        d.Z5g_rsrq || "",
-        (d.Z5g_SINR || "")
-          .replace("-20.0", "?????")
-          .replace("-3276.8", "?????"),
-      ),
-    );
-
-    // Secondary cells (SCells) from nr_multi_ca_scell_info
-    // Band lock filter: only apply if lock is actually configured (non-empty)
-    var band_lock_str = (
-      (d.is_5g_nsa ? d.nr5g_nsa_band_lock : d.nr5g_sa_band_lock) || ""
-    ).trim();
-    var locked_bands =
-      band_lock_str && band_lock_str !== "0"
-        ? band_lock_str
-            .split(",")
-            .map(function (b) {
-              return b.trim().replace(/^[nN]/, "");
-            })
-            .filter(Boolean)
-        : null; // null = no lock active → show all scells
-
-    nr_scells_raw.forEach(function (c) {
-      if (!c) return;
-      var p = c.split(",");
-      if (p.length < 6) return;
-      var bn = (p[3] || "").replace(/^[nN]/, "");
-      // Only skip if a band lock IS active and this band is not in the locked list
-      if (locked_bands && locked_bands.indexOf(bn) === -1) return;
-      var sc_band = /^[nN]/.test(p[3] || "") ? p[3] : "n" + bn;
-      cells.push(
-        new NrCaCellInfo(
-          p[1],
-          sc_band,
-          p[4],
-          (p[5] || "").replace("MHz", ""),
-          p.length > 7 ? p[7] || "" : "",
-          "",
-          p.length > 8 ? p[8] || "" : "",
-          p.length > 9 ? (p[9] || "").replace("0.0", "?????") : "",
-        ),
-      );
-    });
-
-    return cells;
+    const area = h("textarea", { style: "position:fixed;opacity:0" });
+    area.value = text2;
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
   }
 
-  // Returns whether NR Carrier Aggregation is active (2+ NR component carriers)
-  function is_nr_ca_active() {
-    var nc = parse_nr_cells();
-    return nc.length > 1;
-  }
-
-  function get_band_info(cells) {
-    return cells
-      .map(function (c) {
-        return c.band + (c.bandwidth ? "(" + c.bandwidth + "MHz)" : "");
-      })
-      .join(" + ");
-  }
-
-  // ─────────────────────────────────────────────
-  //  PARSE NEIGHBOR CELLS — ZTE format:
-  //  "earfcn,pci,rsrq,rsrp,rssi;..."  (LTE)
-  // ─────────────────────────────────────────────
-  function parse_ngbr_cells(raw_str, is_lte) {
-    var cells = [];
-    if (!raw_str) return cells;
-    raw_str
-      .split(";")
-      .filter(Boolean)
-      .forEach(function (entry) {
-        var p = entry.split(",");
-        if (is_lte) {
-          var earfcn = p[0] || "";
-          var pci_hex = p[1] || "";
-          var rsrq = p[2] || "";
-          var rsrp = p[3] || "";
-          var pci_dec = parseInt(pci_hex, 16);
-          var enb = calc_enodeb_from_pci_earfcn(pci_dec, parseInt(earfcn));
-          cells.push({
-            earfcn: earfcn,
-            pci: isNaN(pci_dec) ? pci_hex : pci_dec,
-            pci_raw: pci_hex,
-            rsrp: rsrp,
-            rsrq: rsrq,
-            enodeb: enb,
-            type: "LTE",
+  // src/ui/dialog.js
+  function ask({ title, text: text2 = "", fields = [], confirmLabel = "OK", danger = false }) {
+    return new Promise((resolve) => {
+      const inputs = fields.map((f) => h("input", {
+        name: f.name,
+        type: f.type || "text",
+        value: f.value ?? "",
+        placeholder: f.placeholder ?? "",
+        autocomplete: "off"
+      }));
+      let result = null;
+      const form = h(
+        "form",
+        { method: "dialog", onsubmit: () => {
+          result = Object.fromEntries(inputs.map((i) => [i.name, i.value.trim()]));
+          inputs.filter((i) => i.type === "password").forEach((i) => {
+            result[i.name] = i.value;
           });
-        } else {
-          cells.push({ raw: entry, type: "other" });
-        }
-      });
-    return cells;
-  }
-
-  /*
-   * Note: eNodeB cannot be derived from PCI+EARFCN alone.
-   * PCI (0-503) identifies the cell physically, but eNodeB
-   * is only derived from cell_id (ECI). For neighbor cells
-   * the router doesn't provide full ECI, only PCI and EARFCN.
-   * We show PCI and EARFCN and, when possible, estimate eNodeB
-   * from main cell's cell_id if it has the same EARFCN (same tower, different sector).
-   */
-  function calc_enodeb_from_pci_earfcn(pci, earfcn) {
-    var d = S.signal;
-    var main_earfcn = parseInt(d.wan_active_channel || "0");
-    if (!isNaN(earfcn) && !isNaN(main_earfcn) && earfcn === main_earfcn) {
-      var enb = calc_enodeb(d.cell_id || "");
-      if (enb !== null) return enb;
-    }
-    return null;
-  }
-
-  // ─────────────────────────────────────────────
-  //  BTS SCAN
-  //  Collects ngbr_cell_info data for CFG.scanTotalTime ms
-  //  aggregating all observed cells (router rotates neighbors)
-  // ─────────────────────────────────────────────
-  window.zte_bts_scan = function () {
-    if (S.scan_running) {
-      toast("Scan already running...", "warn");
-      return;
-    }
-    S.scan_running = true;
-    S.scan_results = {};
-    var d = S.signal;
-    var is_lte = !!d.is_lte;
-
-    // Always add main cell
-    var main_enb = calc_enodeb(d.cell_id || "");
-    var main_pci = parseInt(d.lte_pci || "0", 16);
-    var main_earfcn = parseInt(d.wan_active_channel || "0");
-    if (main_pci && main_earfcn) {
-      var mk = main_pci + ":" + main_earfcn;
-      S.scan_results[mk] = {
-        pci: main_pci,
-        earfcn: main_earfcn,
-        rsrp: d.lte_rsrp_1 || d.lte_rsrp || "",
-        rsrq: d.lte_rsrq || "",
-        enodeb: main_enb,
-        seen: 1,
-        is_main: true,
-        type: "LTE",
-      };
-    }
-
-    render_scan_ui("Scanning... 0%", []);
-    ztoggle("zte_scan_panel", true);
-
-    var elapsed = 0;
-    toast(
-      "BTS Scan started — " + CFG.scanTotalTime / 1000 + " seconds",
-      "info",
-    );
-
-    S.scan_timer_id = setInterval(function () {
-      elapsed += CFG.scanInterval;
-      var pct = Math.min(100, Math.round((elapsed / CFG.scanTotalTime) * 100));
-
-      ajax_get(
-        {
-          cmd: "ngbr_cell_info,cell_id,wan_active_channel,lte_pci,lte_rsrp_1,lte_rsrq,network_type",
-        },
-        function (a) {
-          var raw = a.ngbr_cell_info || "";
-          var cur_is_lte = /LTE|ENDC|EN-DC|LTE-NSA/.test(a.network_type || "");
-          var ngbr = parse_ngbr_cells(raw, cur_is_lte);
-
-          ngbr.forEach(function (c) {
-            if (!c.earfcn && !c.pci) return;
-            var key = c.pci + ":" + c.earfcn;
-            if (!S.scan_results[key]) {
-              S.scan_results[key] = {
-                pci: c.pci,
-                earfcn: c.earfcn,
-                rsrp: c.rsrp,
-                rsrq: c.rsrq,
-                enodeb: c.enodeb,
-                seen: 1,
-                is_main: false,
-                type: c.type,
-              };
-            } else {
-              var ex = S.scan_results[key];
-              ex.rsrp = c.rsrp || ex.rsrp;
-              ex.rsrq = c.rsrq || ex.rsrq;
-              ex.seen++;
-              if (!ex.enodeb && c.enodeb) ex.enodeb = c.enodeb;
-            }
-          });
-
-          // Update main with fresh data
-          var mp2 = parseInt(a.lte_pci || "0", 16);
-          var me2 = parseInt(a.wan_active_channel || "0");
-          var mk2 = mp2 + ":" + me2;
-          if (mp2 && me2 && S.scan_results[mk2]) {
-            S.scan_results[mk2].rsrp = a.lte_rsrp_1 || S.scan_results[mk2].rsrp;
-            S.scan_results[mk2].rsrq = a.lte_rsrq || S.scan_results[mk2].rsrq;
-            S.scan_results[mk2].enodeb =
-              calc_enodeb(a.cell_id || "") || S.scan_results[mk2].enodeb;
-          }
-
-          var cells_arr = Object.values(S.scan_results).sort(function (a, b) {
-            var ra = parseFloat(a.rsrp) || -999,
-              rb = parseFloat(b.rsrp) || -999;
-            return rb - ra;
-          });
-          render_scan_ui("Scanning... " + pct + "%", cells_arr);
-        },
-        function () {
-          // On error, stop scan gracefully
-          toast("Scan interrupted: connection error", "error");
-          zte_stop_scan(true);
-        },
+        } },
+        h("h3", {}, title),
+        text2 && h("p", {}, text2),
+        fields.map((f, i) => h("label", {}, h("span", {}, f.label), inputs[i])),
+        h(
+          "div",
+          { class: "zte_dialog_btns" },
+          h("button", { type: "button", class: "zte_btn", onclick: () => dialog.close() }, "Cancel"),
+          h("button", { type: "submit", class: `zte_btn primary${danger ? " danger" : ""}` }, confirmLabel)
+        )
       );
-    }, CFG.scanInterval);
-
-    S.scan_stop_id = setTimeout(function () {
-      zte_stop_scan(true);
-    }, CFG.scanTotalTime);
-  };
-
-  window.zte_stop_scan = function (auto) {
-    if (!S.scan_running && !auto) return;
-    clearInterval(S.scan_timer_id);
-    clearTimeout(S.scan_stop_id);
-    S.scan_running = false;
-    S.scan_timer_id = null;
-    S.scan_stop_id = null;
-    var cells_arr = Object.values(S.scan_results).sort(function (a, b) {
-      var ra = parseFloat(a.rsrp) || -999,
-        rb = parseFloat(b.rsrp) || -999;
-      return rb - ra;
+      const dialog = h("dialog", { class: "zte_dialog", onclose: () => {
+        dialog.remove();
+        resolve(result);
+      } }, form);
+      document.body.append(dialog);
+      dialog.showModal();
+      if (inputs[0]) inputs[0].select();
     });
-    render_scan_ui(
-      "Scan complete — " + cells_arr.length + " BTS found",
-      cells_arr,
-    );
-    toast("Scan complete: " + cells_arr.length + " BTS found", "ok");
-  };
+  }
+  var confirmAction = async (title, text2, confirmLabel = "Continue") => await ask({ title, text: text2, confirmLabel, danger: true }) !== null;
 
-  function render_scan_ui(status_text, cells) {
-    var el = document.getElementById("zte_scan_status");
-    if (el) el.textContent = status_text;
+  // src/ui/toast.js
+  function toast(message, type = "info") {
+    let box = byId("toasts");
+    if (!box) {
+      box = h("div", { id: "toasts", role: "status", "aria-live": "polite" });
+      document.body.append(box);
+    }
+    const el = h("div", { class: `zte_toast ${type}` }, message);
+    box.append(el);
+    setTimeout(() => el.remove(), type === "error" ? CFG.toastDuration * 2 : CFG.toastDuration);
+  }
 
-    var tb = document.getElementById("zte_scan_tbody");
-    if (!tb) return;
-    tb.innerHTML = "";
-
-    var d = S.signal;
-    var main_earfcn = parseInt(d.wan_active_channel || "0");
-    var main_pci = parseInt(d.lte_pci || "0", 16);
-
-    cells.forEach(function (c) {
-      var tr = document.createElement("tr");
-      var is_main =
-        c.is_main || (c.pci === main_pci && parseInt(c.earfcn) === main_earfcn);
-      var rsrp_f = parseFloat(c.rsrp);
-      var rsrp_color = isNaN(rsrp_f)
-        ? "#37474F"
-        : rsrp_f >= -80
-          ? "#2E7D32"
-          : rsrp_f >= -100
-            ? "#F57C00"
-            : "#C62828";
-      var enb_txt =
-        c.enodeb !== null && c.enodeb !== undefined ? c.enodeb : "—";
-
-      tr.style.background = is_main ? "#E3F2FD" : "";
-      tr.innerHTML =
-        '<td style="color:' +
-        rsrp_color +
-        ';font-weight:700;padding:4px 6px;">' +
-        (c.rsrp || "—") +
-        "</td>" +
-        '<td style="padding:4px 6px;color:#1565C0;">' +
-        enb_txt +
-        "</td>" +
-        '<td style="padding:4px 6px;">' +
-        c.pci +
-        "</td>" +
-        '<td style="padding:4px 6px;color:#1976D2;">' +
-        c.earfcn +
-        "</td>" +
-        '<td style="padding:4px 6px;">' +
-        (c.rsrq || "—") +
-        "</td>" +
-        '<td style="padding:4px 6px;">' +
-        (is_main ? '<span style="color:#2E7D32">★ Connected</span>' : "") +
-        "</td>" +
-        '<td style="padding:4px 2px;">' +
-        '<button class="zte_btn" style="padding:2px 7px;font-size:10px;" ' +
-        'onclick="window.zte_force_connect_pci_earfcn(' +
-        c.pci +
-        "," +
-        c.earfcn +
-        "," +
-        (c.enodeb !== null && c.enodeb !== undefined ? c.enodeb : "null") +
-        ')">' +
-        (is_main
-          ? "Reconnect"
-          : c.enodeb !== null && c.enodeb !== undefined
-            ? "▶ Force"
-            : "⚠ Force") +
-        "</button>" +
-        "</td>";
-      tb.appendChild(tr);
+  // src/router/auth.js
+  var LEGACY_COOKIE = "admin_password_hash";
+  var sessionHash = null;
+  function migrateLegacyCookie() {
+    const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${LEGACY_COOKIE}=([^;]+)`));
+    if (!match) return;
+    if (!hasSavedPassword()) storage.set("hash", match[1]);
+    document.cookie = `${LEGACY_COOKIE}=; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT`;
+  }
+  var hasSavedPassword = () => Boolean(storage.get("hash"));
+  function forgetPassword() {
+    sessionHash = null;
+    storage.remove("hash");
+  }
+  async function isLoggedIn() {
+    return ((await get("loginfo")).loginfo || "").toLowerCase() === "ok";
+  }
+  async function isDeveloper() {
+    return ((await get("developer_option_loginfo")).developer_option_loginfo || "").toLowerCase() === "ok";
+  }
+  async function askHash(title) {
+    const answer = await ask({
+      title,
+      fields: [{ name: "password", label: "Router password", type: "password" }],
+      confirmLabel: "Log in"
     });
-
-    if (cells.length === 0) {
-      var tr2 = document.createElement("tr");
-      tr2.innerHTML =
-        '<td colspan="7" style="text-align:center;color:#78909C;padding:10px;">No BTS detected yet...</td>';
-      tb.appendChild(tr2);
-    }
+    return answer && answer.password ? sha256(answer.password) : null;
   }
-
-  // ─────────────────────────────────────────────
-  //  FORCE CONNECT via eNodeB
-  // ─────────────────────────────────────────────
-  window.zte_force_connect_enodeb = function () {
-    var enb_input = prompt(
-      "Enter eNodeB ID to force connection to:\n\n" +
-        'The eNodeB is shown in the "Network" section of the panel\n' +
-        "or in the eNodeB column of the BTS Scan.",
-      "",
-    );
-    if (!enb_input || !enb_input.trim()) return;
-    var enb_target = parseInt(enb_input.trim());
-    if (isNaN(enb_target)) {
-      toast("Invalid eNodeB", "error");
-      return;
-    }
-
-    var found = null;
-    Object.values(S.scan_results).forEach(function (c) {
-      if (c.enodeb === enb_target) {
-        if (
-          !found ||
-          (parseFloat(c.rsrp) || -999) > (parseFloat(found.rsrp) || -999)
-        ) {
-          found = c;
-        }
-      }
+  async function submit(goformId, hash) {
+    const { LD } = await get("LD");
+    if (!LD) throw new Error("Could not get the login token");
+    const { result } = await rawPost({
+      goformId,
+      password: sha256(hash + LD),
+      AD: await getAdToken()
     });
-
-    if (!found) {
-      toast(
-        "eNodeB " + enb_target + " not found in scan.\nRun a BTS Scan first.",
-        "warn",
-      );
-      return;
+    const code = String(result);
+    if (code === "0" || goformId === "LOGIN" && code === "4") return;
+    if (code === "3") {
+      forgetPassword();
+      const { psw_fail_num_str: left } = await get("psw_fail_num_str").catch(() => ({}));
+      throw new Error(`Wrong password${left ? ` (${left} attempts left)` : ""}`);
     }
+    if (code === "2" || code === "5") throw new Error("Another user is logged in, retry later");
+    throw new Error(`Login failed (code ${code})`);
+  }
+  async function authenticate(goformId, title) {
+    const hash = sessionHash || storage.get("hash") || await askHash(title);
+    if (!hash) throw new Error("Login cancelled");
+    await submit(goformId, hash);
+    sessionHash = hash;
+  }
+  var login = () => authenticate("LOGIN", "Router login");
+  async function ensureDeveloper() {
+    if (!await isLoggedIn()) await login();
+    if (await isDeveloper()) return;
+    await authenticate("DEVELOPER_OPTION_LOGIN", "Developer login");
+    toast("Developer session active", "ok");
+  }
+  async function savePassword() {
+    const hash = await askHash("Save password for automatic login");
+    if (!hash) return false;
+    await submit("LOGIN", hash);
+    sessionHash = hash;
+    storage.set("hash", hash);
+    return true;
+  }
 
-    window.zte_force_connect_pci_earfcn(found.pci, found.earfcn, enb_target);
-  };
-
-  window.zte_force_connect_pci_earfcn = function (pci, earfcn, enb_hint) {
-    var enb_label = enb_hint !== undefined ? " (eNodeB: " + enb_hint + ")" : "";
-    var warning = "";
-
-    // Warning if eNodeB is unknown
-    if (enb_hint === undefined || enb_hint === null) {
-      warning =
-        "\n⚠️ WARNING: eNodeB unknown!\n" +
-        "This cell might belong to a DIFFERENT OPERATOR.\n" +
-        "If so, the router will go into NO SERVICE.\n" +
-        "You'll need to remove cell lock to recover.\n";
-    }
-
-    var ok = confirm(
-      "Force connection to:\n" +
-        "  PCI:    " +
-        pci +
-        "\n" +
-        "  EARFCN: " +
-        earfcn +
-        enb_label +
-        warning +
-        "\n" +
-        "The router will reboot to apply cell lock.\n" +
-        "Continue?",
-    );
-    if (!ok) return;
-
-    get_ad_token(function (ad) {
-      ajax_post(
-        {
-          isTest: "false",
-          goformId: "LTE_LOCK_CELL_SET",
-          lte_pci_lock: pci,
-          lte_earfcn_lock: earfcn,
-          AD: ad,
-        },
-        function (raw) {
-          var j = parse_result(raw);
-          if (j.result === "success") {
-            toast(
-              "Cell lock set on PCI " +
-                pci +
-                " EARFCN " +
-                earfcn +
-                ". Rebooting...",
-              "ok",
-            );
-            setTimeout(function () {
-              window.zte_reboot(true);
-            }, 1000);
-          } else {
-            toast("Cell lock error: " + JSON.stringify(j), "error");
-          }
-        },
-      );
+  // src/features/pages.js
+  var HIDDEN_PAGES = [
+    ["network_lock", "Network debug"],
+    ["network_info", "Network info"],
+    ["net_select", "Network selection"],
+    ["ping_log", "Ping / tools"],
+    ["restart_schedule", "Reboot schedule"],
+    ["ipa_settings", "IP accelerator"],
+    ["vpn_client", "VPN client"],
+    ["static_router", "Static routes"],
+    ["vlan_tag", "VLAN tag"],
+    ["tr069config", "TR-069"],
+    ["developer_login", "Developer options"]
+  ];
+  function enableApnDns() {
+    return new Promise((resolve) => {
+      if (typeof window.require !== "function") return resolve(false);
+      window.require(["config/config"], (config) => {
+        config.SHOW_APN_DNS = true;
+        resolve(true);
+      }, () => resolve(false));
     });
-  };
-
-  // ─────────────────────────────────────────────
-  //  REMOVE CELL LOCK (Quick unlock)
-  // ─────────────────────────────────────────────
-  window.zte_remove_cell_lock = function () {
-    if (!confirm("Remove cell lock and reboot router?")) return;
-    get_ad_token(function (ad) {
-      ajax_post(
-        {
-          isTest: "false",
-          goformId: "LTE_LOCK_CELL_SET",
-          lte_pci_lock: "",
-          lte_earfcn_lock: "",
-          AD: ad,
-        },
-        function (raw) {
-          var j = parse_result(raw);
-          if (j.result === "success") {
-            toast("Cell lock removed. Rebooting...", "ok");
-            setTimeout(function () {
-              window.zte_reboot(true);
-            }, 1000);
-          } else {
-            toast("Error removing cell lock: " + JSON.stringify(j), "error");
-          }
-        },
-      );
-    });
-  };
-
-  // ─────────────────────────────────────────────
-  //  GET STATUS
-  // ─────────────────────────────────────────────
-  function get_status() {
-    ajax_get(
-      { cmd: SIGINFO },
-      function (a) {
-        if (!a) return;
-        var d = S.signal;
-        SIGINFO.split(",").forEach(function (v) {
-          var k = (!isNaN(v[0]) ? "_" : "") + v;
-          d[k] = a[v] !== undefined ? a[v] : "";
-          d[v] = d[k];
-        });
-        var nt = d.network_type || "";
-        d.is_umts =
-          /HSPA|HSDPA|HSUPA|HSPA\+|DC-HSPA\+|UMTS|CDMA|CDMA_EVDO|EVDO_EHRPD|TDSCDMA/.test(
-            nt,
-          );
-        d.is_lte = /^(LTE|ENDC|EN-DC|LTE-NSA)$/.test(nt);
-        d.is_lte_plus = !!(
-          d.wan_lte_ca &&
-          (d.wan_lte_ca === "ca_activated" || d.wan_lte_ca === "ca_deactivated")
-        );
-        d.is_5g_sa = nt === "SA";
-        d.is_5g_nsa = /ENDC|EN-DC|LTE-NSA/.test(nt);
-        d.is_5g_nsa_active = d.is_5g_nsa && nt !== "LTE-NSA";
-        d.is_5g = d.is_5g_sa || d.is_5g_nsa;
-        // NR CA: active when router reports nr_ca_pcell_freq OR multiple NR scells
-        d.is_nr_ca =
-          d.is_5g &&
-          !!(
-            (d.nr_ca_pcell_freq && d.nr_ca_pcell_freq !== "") ||
-            (d.nr_multi_ca_scell_info &&
-              d.nr_multi_ca_scell_info.indexOf(";") !== -1)
-          );
-        zte_set_dot("ok");
-        update_ui(d);
-      },
-      function () {
-        zte_set_dot("error");
-      },
-    );
+  }
+  async function openApn() {
+    const ok = await enableApnDns();
+    if (location.hash === "#apn_setting") {
+      location.hash = "#home";
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    location.hash = "#apn_setting";
+    toast(ok ? "APN page opened with DNS fields enabled" : "APN page opened, but DNS fields could not be enabled", ok ? "ok" : "warn");
+  }
+  var hiddenShown = () => storage.get("show_hidden", CFG.showHiddenDefault);
+  function applyHidden(on = hiddenShown()) {
+    storage.set("show_hidden", on);
+    document.documentElement.classList.toggle("zte_show_hidden", on);
   }
 
-  // ─────────────────────────────────────────────
-  //  UPDATE UI
-  // ─────────────────────────────────────────────
-  function zte_set_dot(st) {
-    var e = zel("zte_status_dot");
-    if (!e) return;
-    e.style.background =
-      { ok: "#4CAF50", error: "#D32F2F", warn: "#F57C00", idle: "#78909C" }[
-        st
-      ] || "#78909C";
-    if (st === "ok") e.title = "Connected — " + new Date().toLocaleTimeString();
+  // src/radio/bands.js
+  var ALL_LTE_MASK = "0xA3E2AB0908DF";
+  var ALL_NR_BANDS = [
+    1,
+    2,
+    3,
+    5,
+    7,
+    8,
+    12,
+    13,
+    14,
+    18,
+    20,
+    25,
+    26,
+    28,
+    29,
+    38,
+    40,
+    41,
+    48,
+    66,
+    71,
+    75,
+    76,
+    77,
+    78,
+    79
+  ];
+  var COMMON_LTE_BANDS = [1, 3, 7, 8, 20, 28, 32, 38, 40, 42];
+  var COMMON_NR_BANDS = [1, 3, 7, 28, 38, 40, 75, 77, 78];
+  function parseBandList(text2, max) {
+    const parts = String(text2).split(/[+,\s]+/).filter(Boolean);
+    const bands = parts.map((p) => /^[bn]?\d+$/i.test(p) ? Number(p.replace(/\D/g, "")) : NaN);
+    if (!bands.length || bands.some((b) => !(b >= 1 && b <= max))) return null;
+    return [...new Set(bands)].sort((a, b) => a - b);
   }
-
-  function zel(id) {
-    return document.getElementById(id);
+  function encodeLteMask(bands) {
+    const mask = bands.reduce((m, b) => m | 1n << BigInt(b - 1), 0n);
+    return `0x${mask.toString(16).padStart(12, "0")}`;
   }
-
-  function zset(id, t) {
-    var e = zel(id);
-    if (e) e.textContent = t !== undefined && t !== null ? t : "";
+  function toBigInt(mask) {
+    const hex2 = String(mask || "").trim().replace(/^0x/i, "");
+    return /^[0-9a-f]+$/i.test(hex2) ? BigInt(`0x${hex2}`) : 0n;
   }
-
-  function zhtml(id, h) {
-    var e = zel(id);
-    if (e) e.innerHTML = h;
-  }
-
-  function ztoggle(id, show) {
-    var e = zel(id);
-    if (e) e.style.display = show ? "" : "none";
-  }
-
-  function rsrp_cls(v) {
-    var n = parseFloat(v);
-    if (isNaN(n)) return "";
-    return n >= -80 ? "good" : n >= -100 ? "warn" : "bad";
-  }
-
-  function sinr_cls(v) {
-    var n = parseFloat(v);
-    if (isNaN(n)) return "";
-    return n >= 20 ? "good" : n >= 10 ? "warn" : "bad";
-  }
-
-  function scv(id, val, cls_fn) {
-    var e = zel(id);
-    if (!e) return;
-    e.textContent = val || "";
-    e.className =
-      "zte_value" + (cls_fn && val && val !== "?????" ? " " + cls_fn(val) : "");
-  }
-
-  function update_lte(cells) {
-    for (var i = 0; i < 6; i++) {
-      var n = i + 1;
-      if (S.signal.is_lte && cells.length > i) {
-        var c = cells[i];
-        var hr = c.rsrp1 !== "";
-        ztoggle("lte_" + n + "_rsrp", hr);
-        ztoggle("lte_" + n + "_sinr", hr);
-        ztoggle("lte_" + n + "_rsrq", hr);
-        zset("__lte_signal_" + i + "_band", c.band);
-        scv("__lte_signal_" + i + "_rsrp1", c.rsrp1, rsrp_cls);
-        zset("__lte_signal_" + i + "_rsrp2", c.rsrp2);
-        zset("__lte_signal_" + i + "_rsrp3", c.rsrp3);
-        zset("__lte_signal_" + i + "_rsrp4", c.rsrp4);
-        scv("__lte_signal_" + i + "_sinr1", c.sinr1, sinr_cls);
-        zset("__lte_signal_" + i + "_sinr2", c.sinr2);
-        zset("__lte_signal_" + i + "_sinr3", c.sinr3);
-        zset("__lte_signal_" + i + "_sinr4", c.sinr4);
-        zset("__lte_signal_" + i + "_rsrq", c.rsrq);
-        zset("__lte_signal_" + i + "_rssi", c.rssi);
-        zset("__lte_signal_" + i + "_earfcn", c.earfcn);
-        zset("__lte_signal_" + i + "_pci", c.pci);
-        zset("__lte_signal_" + i + "_bandwidth", c.bandwidth);
-        ztoggle("lte_" + n, true);
-      } else {
-        ztoggle("lte_" + n, false);
-      }
-    }
-  }
-
-  function update_nr(cells) {
-    for (var i = 0; i < 6; i++) {
-      var show = !!(S.signal.is_5g && cells.length > i);
-      ztoggle("5g_" + (i + 1), show);
-      if (show) {
-        var c = cells[i];
-        // Mark NR CA SCells (index > 0) with a visual badge
-        var card = zel("5g_" + (i + 1));
-        if (card) {
-          if (i === 0) {
-            card.style.borderLeftColor =
-              cells.length > 1 ? "#7B1FA2" : "#2E7D32";
-          } else {
-            card.style.borderLeftColor = "#9C27B0";
-          }
-        }
-        zset("__nr_signal_" + i + "_band", c.band);
-        zset(
-          "__nr_signal_" + i + "_info_text",
-          c.info_text || (i > 0 ? "[NR-CA SCell]" : ""),
-        );
-        scv("__nr_signal_" + i + "_rsrp1", c.rsrp1, rsrp_cls);
-        zset("__nr_signal_" + i + "_rsrp2", c.rsrp2);
-        scv("__nr_signal_" + i + "_sinr", c.sinr, sinr_cls);
-        zset("__nr_signal_" + i + "_rsrq", c.rsrq);
-        zset("__nr_signal_" + i + "_arfcn", c.arfcn);
-        zset("__nr_signal_" + i + "_pci", c.pci);
-        zset("__nr_signal_" + i + "_bandwidth", c.bandwidth);
-      }
-    }
-    if (cells.length > 0) {
-      ztoggle("5g_1_rsrp2", cells[0].rsrp2 !== "");
-      ztoggle("5g_1_bandwidth", cells[0].bandwidth !== "");
-    }
-  }
-
-  function update_ui(d) {
-    var lc = parse_lte_cells();
-    update_lte(lc);
-    var nc = parse_nr_cells();
-    update_nr(nc);
-
-    // eNodeB — connected cell
-    var enb = calc_enodeb(d.cell_id || "");
-    var cid_within = cell_id_within_enodeb(d.cell_id || "");
-    if (enb !== null) {
-      zset("zte_enodeb_val", enb);
-      zset("zte_cellid_local", cid_within !== null ? cid_within : "");
-      ztoggle("zte_enodeb_row", true);
-    } else {
-      ztoggle("zte_enodeb_row", false);
-    }
-
-    ztoggle("umts_signal_container", !!d.is_umts);
-    if (d.is_umts && d.lte_ca_pcell_band)
-      zset("umts_signal_table_main_band", " (" + d.lte_ca_pcell_band + ")");
-    [
-      "rscp_1",
-      "ecio_1",
-      "rscp_2",
-      "ecio_2",
-      "rscp_3",
-      "ecio_3",
-      "rscp_4",
-      "ecio_4",
-    ].forEach(function (k) {
-      zset(k, d[k] || "");
-    });
-
-    zset("network_type", d.network_type || "—");
-    zset("network_provider_fullname", d.network_provider_fullname || "—");
-    zset("wan_ipaddr", d.wan_ipaddr || "—");
-    zset("cell_id", d.cell_id || "—");
-    zset("nr5g_cell_id", d.nr5g_cell_id || "—");
-    ztoggle("lte_ca_active_tr", !!d.is_lte_plus);
-    zhtml(
-      "ca_active",
-      d.wan_lte_ca === "ca_activated" ? "&#10003;" : "&#10005;",
-    );
-
-    // NR CA status
-    var nc_all = parse_nr_cells();
-    var nr_ca_on = d.is_5g && nc_all.length > 1;
-    ztoggle("nr_ca_active_tr", !!d.is_5g);
-    if (d.is_5g) {
-      var nr_ca_bands = nc_all
-        .map(function (c) {
-          return c.band;
-        })
-        .join(" + ");
-      zhtml(
-        "nr_ca_active",
-        nr_ca_on
-          ? '<span style="color:#7B1FA2;font-weight:700">&#10003; ' +
-              nc_all.length +
-              "× NR (" +
-              nr_ca_bands +
-              ")</span>"
-          : '<span style="color:#78909C;">&#10005; (' +
-              (nc_all[0] ? nc_all[0].band : "—") +
-              ")</span>",
-      );
-    }
-    ztoggle("5g_cell", !!(d.is_5g && d.nr5g_cell_id));
-    ztoggle("wanipinfo", !!d.wan_ipaddr);
-    ztoggle("cell", !!d.cell_id);
-
-    if (d.tx_power && d.tx_power !== "" && d.is_lte && !d.is_5g_nsa) {
-      var mw = Math.pow(10, parseFloat(d.tx_power) / 10).toFixed(3);
-      zset("tx_power", d.tx_power + " dBm (" + mw + " mW)");
-      ztoggle("txp", true);
-    } else {
-      ztoggle("txp", false);
-    }
-
-    var lb = get_band_info(lc);
-    var nb2 = get_band_info(nc);
-    zset("__bandinfo", [lb, nb2].filter(Boolean).join(" + ") || "—");
-
-    // 5G signal section — active bands header
-    if (d.is_5g && nc.length > 0) {
-      var nr_bands_str = nc
-        .map(function (c, idx) {
-          return (idx === 0 ? "PCell " : "SCell #" + idx + " ") + c.band;
-        })
-        .join(" + ");
-      zhtml(
-        "zte_5g_active_bands",
-        '<span style="color:#7B1FA2;font-weight:700;">' +
-          nr_bands_str +
-          "</span>",
-      );
-      ztoggle("zte_5g_bands_row", true);
-    } else {
-      ztoggle("zte_5g_bands_row", false);
-    }
-
-    if (d.rmcc && d.rmnc) {
-      zset("zte_mccmnc", d.rmcc + "-" + d.rmnc);
-      ztoggle("zte_mccmnc_row", true);
-    } else ztoggle("zte_mccmnc_row", false);
-
-    // Session duration + IP cycle countdown (driven by realtime_time from traffic poll)
-    update_session_info();
-
-    // Cell lock status
-    var lte_locked = d.lte_pci_lock && d.lte_pci_lock !== "0";
-    if (lte_locked) {
-      zhtml(
-        "zte_lock_status",
-        '<span style="color:#D32F2F;">🔒 PCI: ' +
-          d.lte_pci_lock +
-          ", EARFCN: " +
-          d.lte_earfcn_lock +
-          "</span>",
-      );
-      ztoggle("zte_lock_row", true);
-    } else {
-      ztoggle("zte_lock_row", false);
-    }
-
-    // ── LTE Band Lock status ──────────────────────
-    var lte_band_lock_raw = (d.lte_band_lock || "").trim();
-    // A lock is active when the field is non-empty and not "0"
-    var lte_band_lock_active =
-      lte_band_lock_raw !== "" &&
-      lte_band_lock_raw !== "0" &&
-      lte_band_lock_raw !== "0x0";
-    if (lte_band_lock_active) {
-      var lte_locked_bands = decode_lte_band_mask(lte_band_lock_raw);
-      var lte_lock_label =
-        lte_locked_bands.length > 0
-          ? lte_locked_bands
-              .map(function (b) {
-                return "B" + b;
-              })
-              .join(" + ")
-          : lte_band_lock_raw;
-      zhtml(
-        "zte_lte_band_lock_status",
-        '<span style="color:#E65100;">🔒 ' + lte_lock_label + "</span>",
-      );
-    } else {
-      zhtml(
-        "zte_lte_band_lock_status",
-        '<span style="color:#78909C;">Unlocked</span>',
-      );
-    }
-
-    // ── NR Band Lock status ───────────────────────
-    var nr_band_lock_raw = (
-      (d.is_5g_nsa ? d.nr5g_nsa_band_lock : d.nr5g_sa_band_lock) || ""
-    ).trim();
-    var nr_band_lock_active =
-      nr_band_lock_raw !== "" && nr_band_lock_raw !== "0";
-    if (d.is_5g || nr_band_lock_active) {
-      if (nr_band_lock_active) {
-        var nr_lock_bands = nr_band_lock_raw
-          .split(",")
-          .filter(Boolean)
-          .map(function (b) {
-            return "N" + b.trim().replace(/^[nN]/, "");
-          })
-          .join(" + ");
-        zhtml(
-          "zte_nr_band_lock_status",
-          '<span style="color:#E65100;">🔒 ' + nr_lock_bands + "</span>",
-        );
-      } else {
-        zhtml(
-          "zte_nr_band_lock_status",
-          '<span style="color:#78909C;">Unlocked</span>',
-        );
-      }
-      ztoggle("zte_nr_band_lock_row", true);
-    } else {
-      ztoggle("zte_nr_band_lock_row", false);
-    }
-
-    // Neighbor cells
-    if (d.ngbr_cell_info) {
-      var ngbr = parse_ngbr_cells(d.ngbr_cell_info, d.is_lte);
-      var nh = "";
-      if (d.is_lte && ngbr.length) {
-        nh =
-          "<table style='width:100%;font-size:11px;border-collapse:collapse;'>" +
-          "<tr style='color:#78909C;font-size:10px;'><td>RSRP</td><td>eNodeB</td><td>PCI</td><td>EARFCN</td><td>RSRQ</td></tr>";
-        ngbr.forEach(function (c) {
-          var rc = parseFloat(c.rsrp);
-          var col = isNaN(rc)
-            ? "#37474F"
-            : rc >= -80
-              ? "#2E7D32"
-              : rc >= -100
-                ? "#F57C00"
-                : "#C62828";
-          nh +=
-            "<tr>" +
-            '<td style="color:' +
-            col +
-            ';padding:2px 4px;font-weight:700">' +
-            c.rsrp +
-            "</td>" +
-            '<td style="padding:2px 4px;color:#1565C0">' +
-            (c.enodeb !== null && c.enodeb !== undefined ? c.enodeb : "—") +
-            "</td>" +
-            '<td style="padding:2px 4px">' +
-            c.pci +
-            "</td>" +
-            '<td style="padding:2px 4px;color:#1976D2">' +
-            c.earfcn +
-            "</td>" +
-            '<td style="padding:2px 4px">' +
-            c.rsrq +
-            "</td>" +
-            "</tr>";
-        });
-        nh += "</table>";
-      } else {
-        nh = d.ngbr_cell_info.replace(/;/g, "<br>");
-      }
-      zhtml("ngbr_cell_info_content", nh);
-      ztoggle("ngbr_cells", true);
-    } else {
-      ztoggle("ngbr_cells", false);
-    }
-
-    // Temperatures
-    var tp = [];
-    if (d.pm_sensor_ambient && d.pm_sensor_ambient > -40)
-      tp.push("A: " + d.pm_sensor_ambient + "°C");
-    if (d.pm_sensor_mdm && d.pm_sensor_mdm > -40)
-      tp.push("M: " + d.pm_sensor_mdm + "°C");
-    if (d.pm_sensor_5g && d.pm_sensor_5g > -40)
-      tp.push("5G: " + d.pm_sensor_5g + "°C");
-    if (d.pm_sensor_pa1 && d.pm_sensor_pa1 > -40)
-      tp.push("PA: " + d.pm_sensor_pa1 + "°C");
-    if (d.wifi_chip_temp && d.wifi_chip_temp > -40)
-      tp.push("WiFi: " + d.wifi_chip_temp + "°C");
-    if (tp.length) {
-      zset("temps", tp.join("  "));
-      ztoggle("temperature", true);
-    } else ztoggle("temperature", false);
-  }
-
-  // ─────────────────────────────────────────────
-  //  ROUTER COMMANDS
-  // ─────────────────────────────────────────────
-  window.zte_set_net_mode = function (mode) {
-    if (!mode) {
-      var ms =
-        "Only_GSM,Only_WCDMA,Only_LTE,WCDMA_AND_GSM,WCDMA_preferred,WCDMA_AND_LTE,GSM_AND_LTE,CDMA_EVDO_LTE,Only_TDSCDMA,TDSCDMA_AND_WCDMA,TDSCDMA_AND_LTE,TDSCDMA_WCDMA_HDR_CDMA_GSM_LTE,TDSCDMA_WCDMA_GSM_LTE,GSM_WCDMA_LTE,Only_5G,LTE_AND_5G,GWL_5G,TCHGWL_5G,WL_AND_5G,TGWL_AND_5G,4G_AND_5G";
-      mode = prompt("Network mode:\n" + ms.replace(/,/g, ", "), "WL_AND_5G");
-    }
-    if (!mode) return;
-    get_ad_token(function (ad) {
-      ajax_post(
-        {
-          isTest: "false",
-          goformId: "SET_BEARER_PREFERENCE",
-          BearerPreference: mode,
-          AD: ad,
-        },
-        function (raw) {
-          var j = parse_result(raw);
-          if (j.result === "success") toast("Mode: " + mode, "ok");
-          else toast("Mode error: " + JSON.stringify(j), "error");
-        },
-      );
-    });
-  };
-
-  window.zte_lte_band = function (bands) {
-    if (!bands)
-      bands = prompt(
-        "LTE Bands (e.g., 1+3+20)\nType AUTO to remove all band locks.",
-        "AUTO",
-      );
-    if (!bands) return;
-    var low = bands.trim().toLowerCase();
-    // AUTO → remove band lock entirely
-    if (low === "auto") {
-      window.zte_lte_band_unlock();
-      return;
-    }
-    var n = 0;
-    low.split("+").forEach(function (b) {
-      var bn = parseInt(b);
-      if (!isNaN(bn) && bn >= 1 && bn <= 85) {
-        n += Math.pow(2, bn - 1);
-      }
-    });
-    if (n === 0) {
-      toast("Invalid band input — use format: 1+3+7 or AUTO", "error");
-      return;
-    }
-    // Router expects exactly 12 hex digits (matches network_debug.js padLeft(t, 12-t.length))
-    var mask = "0x" + ("000000000000" + n.toString(16)).slice(-12);
-    // Band lock requires developer session — ensure it first
-    ensure_developer_login(function () {
-      get_ad_token(function (ad) {
-        ajax_post(
-          {
-            isTest: "false",
-            goformId: "BAND_SELECT",
-            is_gw_band: 0,
-            gw_band_mask: 0,
-            is_lte_band: 1,
-            lte_band_mask: mask,
-            AD: ad,
-          },
-          function (raw) {
-            var j = parse_result(raw);
-            if (j.result === "success") {
-              toast("LTE Bands locked: " + bands.toUpperCase(), "ok");
-            } else {
-              toast("LTE Band lock failed: " + JSON.stringify(j), "error");
-            }
-          },
-        );
-      });
-    });
-  };
-
-  window.zte_nr_band = function (bands) {
-    if (!bands)
-      bands = prompt(
-        "5G NR Bands (e.g., 78+28)\nType AUTO to remove all NR band locks.",
-        "AUTO",
-      );
-    if (!bands) return;
-    var trimmed = bands.trim();
-    // AUTO → remove NR band lock entirely
-    if (trimmed.toUpperCase() === "AUTO") {
-      window.zte_nr_band_unlock();
-      return;
-    }
-    var mask = trimmed.split("+").join(",");
-    var nr_type = S.signal.is_5g_nsa ? "1" : "0"; // 0=SA, 1=NSA
-    // NR band lock requires developer session — ensure it first
-    ensure_developer_login(function () {
-      get_ad_token(function (ad) {
-        ajax_post(
-          {
-            isTest: "false",
-            goformId: "WAN_PERFORM_NR5G_SANSA_BAND_LOCK",
-            nr5g_band_mask: mask,
-            type: nr_type,
-            AD: ad,
-          },
-          function (raw) {
-            var j = parse_result(raw);
-            if (j.result === "success")
-              toast("5G Bands locked: " + trimmed.toUpperCase(), "ok");
-            else toast("5G Band error: " + JSON.stringify(j), "error");
-          },
-        );
-      });
-    });
-  };
-
-  // ─────────────────────────────────────────────
-  //  DECODE LTE BAND MASK → band list
-  //  The router stores the active LTE band lock as a hex bitmask.
-  //  Bit n-1 set → band Bn enabled.
-  // ─────────────────────────────────────────────
-  function decode_lte_band_mask(hex_mask) {
-    if (!hex_mask || hex_mask === "" || hex_mask === "0" || hex_mask === "0x0")
-      return [];
-    var clean = hex_mask.replace(/^0x/i, "");
-    var bands = [];
-    try {
-      var mask = BigInt("0x" + clean);
-      for (var i = 0; i < 85; i++) {
-        if ((mask >> BigInt(i)) & BigInt(1)) bands.push(i + 1);
-      }
-    } catch (e) {
-      // BigInt not available — fallback for 32-bit portion only
-      var n = parseInt(clean.slice(-8), 16) || 0;
-      for (var i = 0; i < 32; i++) {
-        if ((n >> i) & 1) bands.push(i + 1);
-      }
-    }
+  function decodeLteMask(mask) {
+    const value2 = toBigInt(mask);
+    const bands = [];
+    for (let b = 1; b <= 64; b++) if (value2 >> BigInt(b - 1) & 1n) bands.push(b);
     return bands;
   }
+  function isLteLocked(mask) {
+    const all = toBigInt(ALL_LTE_MASK);
+    const value2 = toBigInt(mask);
+    return value2 !== 0n && (value2 & all) !== all;
+  }
+  function decodeNrBands(list) {
+    return String(list || "").split(",").map((b) => parseInt(b.replace(/\D/g, ""), 10)).filter((b) => b > 0);
+  }
+  function isNrLocked(list) {
+    const bands = decodeNrBands(list);
+    return bands.length > 0 && !ALL_NR_BANDS.every((b) => bands.includes(b));
+  }
+  var TDD_NR_BANDS = [38, 40, 41, 48, 77, 78, 79];
+  var defaultScs = (band) => TDD_NR_BANDS.includes(Number(band)) ? 30 : 15;
 
-  // ─────────────────────────────────────────────
-  //  BAND LOCK REMOVAL
-  //  Unlike "AUTO" (which still sets a specific mask),
-  //  these functions fully disable the band filter.
-  // ─────────────────────────────────────────────
-  window.zte_lte_band_unlock = function () {
-    if (
-      !confirm(
-        "Remove LTE band lock?\n\n" +
-          "This will allow the router to use ALL available LTE bands\n" +
-          "without any mask restriction.",
-      )
-    )
-      return;
-    // Band unlock requires developer session — ensure it first
-    ensure_developer_login(function () {
-      get_ad_token(function (ad) {
-        ajax_post(
-          {
-            isTest: "false",
-            goformId: "BAND_SELECT",
-            is_gw_band: "0",
-            gw_band_mask: "0",
-            is_lte_band: "1",
-            lte_band_mask: "0xA3E2AB0908DF",
-            AD: ad,
-          },
-          function (raw) {
-            var j = parse_result(raw);
-            if (j.result === "success") {
-              toast("LTE band lock removed — all bands allowed", "ok");
-            } else {
-              toast("LTE band unlock failed: " + JSON.stringify(j), "error");
-            }
-          },
-        );
+  // src/radio/cells.js
+  var UMTS = /^(UMTS|HSPA\+?|HSDPA|HSUPA|DC|DC-HSPA\+?|WCDMA|TDSCDMA|CDMA.*|EVDO.*)$/i;
+  var LTE = /^(LTE|LTE_CA|LTE_A|LTE-NSA|ENDC|EN-DC)$/i;
+  function networkFlags(type = "") {
+    const endc = /^(ENDC|EN-DC)$/i.test(type);
+    const sa = /^SA$/i.test(type);
+    return { umts: UMTS.test(type), lte: LTE.test(type), sa, nsa: endc, nr: sa || endc };
+  }
+  var hex = (v) => /^[0-9a-f]+$/i.test(v || "") ? parseInt(v, 16) : null;
+  var dec = (v) => /^\d+$/.test(v || "") ? Number(v) : null;
+  var mhz = (v) => (v || "").replace(/MHz/i, "").replace(/\.0+$/, "").trim();
+  var reading = (v, ...invalid) => v === void 0 || invalid.includes(v) ? "" : v;
+  var nrBand = (v) => {
+    const n = String(v || "").replace(/[^0-9]/g, "");
+    return n && !String(v).includes("-") ? `n${n}` : "n??";
+  };
+  function parseCellId(cellId) {
+    const eci = hex(cellId);
+    return eci ? { eci, enodeb: Math.floor(eci / 256), sector: eci % 256 } : null;
+  }
+  function parseLteCells(d) {
+    if (!networkFlags(d.network_type).lte) return [];
+    const cells = [{
+      pci: hex(d.lte_pci),
+      band: `B${(d.lte_ca_pcell_band || d.lte_band || d.wan_active_band || "").replace(/\D/g, "") || "??"}`,
+      arfcn: d.wan_active_channel || d.lte_ca_pcell_freq || "",
+      bandwidth: mhz(d.lte_ca_pcell_bandwidth || d.bandwidth),
+      rssi: d.lte_rssi || "",
+      rsrp: [d.lte_rsrp_1 || d.lte_rsrp, d.lte_rsrp_2, d.lte_rsrp_3, d.lte_rsrp_4].map((v) => v || ""),
+      sinr: [d.lte_snr_1 || d.lte_snr, d.lte_snr_2, d.lte_snr_3, d.lte_snr_4].map((v) => v || ""),
+      rsrq: d.lte_rsrq || ""
+    }];
+    const signals = (d.lte_multi_ca_scell_sig_info || "").split(";").filter(Boolean);
+    (d.lte_multi_ca_scell_info || "").split(";").filter(Boolean).forEach((entry, i) => {
+      const p = entry.split(",");
+      if (p.length < 6) return;
+      const [rsrp, rsrq, sinr] = (signals[i] || "").split(",");
+      cells.push({
+        pci: dec(p[1]),
+        band: `B${p[3]}`,
+        arfcn: p[4],
+        bandwidth: mhz(p[5]),
+        rssi: "",
+        rsrp: [reading(rsrp, "-44.0")],
+        sinr: [reading(sinr)],
+        rsrq: reading(rsrq)
       });
     });
-  };
-
-  window.zte_nr_band_unlock = function () {
-    if (
-      !confirm(
-        "Remove NR (5G) band lock?\n\n" +
-          "This will allow the router to use ALL available 5G bands\n" +
-          "without any restriction.",
-      )
-    )
-      return;
-    var nr_type = S.signal.is_5g_nsa ? "1" : "0";
-    // NR band unlock requires developer session — ensure it first
-    ensure_developer_login(function () {
-      get_ad_token(function (ad) {
-        ajax_post(
-          {
-            isTest: "false",
-            goformId: "WAN_PERFORM_NR5G_SANSA_BAND_LOCK",
-            nr5g_band_mask: "",
-            type: nr_type,
-            AD: ad,
-          },
-          function (raw) {
-            var j = parse_result(raw);
-            if (j.result === "success")
-              toast("NR band lock removed — all 5G bands allowed", "ok");
-            else toast("NR band unlock failed: " + JSON.stringify(j), "error");
-          },
-        );
+    return cells;
+  }
+  function parseNrCells(d) {
+    const flags = networkFlags(d.network_type);
+    if (!flags.nr) return [];
+    const cells = [{
+      pci: hex(d.nr5g_pci),
+      band: nrBand(d.nr_ca_pcell_band || flags.nsa && d.nr5g_action_nsa_band || d.nr5g_action_band),
+      arfcn: d.nr_ca_pcell_freq || d.nr5g_action_channel || "",
+      bandwidth: mhz(flags.nsa ? d.nr5g_nsa_bandwidth : d.bandwidth),
+      rsrp: [d["5g_rx0_rsrp"] || d.Z5g_rsrp || "", d["5g_rx1_rsrp"] || ""],
+      sinr: [reading(d.Z5g_SINR, "-20.0", "-3276.8")],
+      rsrq: d.Z5g_rsrq || ""
+    }];
+    const lock = flags.nsa ? d.nr5g_nsa_band_lock : d.nr5g_sa_band_lock;
+    const allowed = isNrLocked(lock) ? decodeNrBands(lock) : null;
+    for (const entry of (d.nr_multi_ca_scell_info || "").split(";").filter(Boolean)) {
+      const p = entry.split(",");
+      if (p.length < 6) continue;
+      const band = nrBand(p[3]);
+      if (allowed && !allowed.includes(Number(band.slice(1)))) continue;
+      cells.push({
+        pci: p[1],
+        band,
+        arfcn: p[4],
+        bandwidth: mhz(p[5]),
+        rsrp: [reading(p[7])],
+        sinr: [reading(p[9], "0.0")],
+        rsrq: reading(p[8])
       });
+    }
+    return cells;
+  }
+  function parseNeighbors(raw) {
+    return (raw || "").split(";").filter(Boolean).flatMap((entry) => {
+      const [arfcn, pci, rsrq, rsrp] = entry.split(",");
+      const n = dec(pci);
+      return arfcn && n !== null ? [{ arfcn: Number(arfcn), pci: n, rsrq, rsrp }] : [];
     });
+  }
+  var describeBands = (cells) => cells.map((c) => c.band + (c.bandwidth ? ` (${c.bandwidth} MHz)` : "")).join(" + ");
+  var isNrCellLocked = (v) => Boolean(v) && !/^[0,]*$/.test(v) && v !== "1,1,1,1";
+  var isLteCellLocked = (d) => Boolean(d.lte_pci_lock && d.lte_earfcn_lock && d.lte_earfcn_lock !== "0");
+  var level = (good, fair) => (v) => {
+    const n = parseFloat(v);
+    return Number.isNaN(n) ? "" : n >= good ? "good" : n >= fair ? "warn" : "bad";
   };
+  var rsrpLevel = level(-80, -100);
+  var sinrLevel = level(20, 10);
 
-  window.zte_unlock_all_bands = function () {
-    if (
-      !confirm(
-        "Remove ALL band locks (LTE + 5G NR)?\n\n" +
-          "Both LTE and NR band filters will be cleared.\n" +
-          "The router will be free to use any available band.",
-      )
-    )
+  // src/radio/sites.js
+  var cellKey = (pci, arfcn) => `${pci}:${arfcn}`;
+  function parseCellList(text2) {
+    const parts = String(text2 || "").split(/[,;\s]+/).filter(Boolean);
+    const cells = parts.map((p) => p.match(/^(\d{1,3})\/(\d{1,5})$/)).map((m) => m && { pci: Number(m[1]), arfcn: Number(m[2]) });
+    return cells.every((c) => c && c.pci <= 503 && c.arfcn <= 68935) ? cells : null;
+  }
+  function identify(cell, sites2, learned2) {
+    const exact = learned2[cellKey(cell.pci, cell.arfcn)];
+    if (exact) return { enodeb: exact.enodeb, how: "confirmed" };
+    const declared = sites2.find((s2) => s2.cells.some((c) => c.pci === cell.pci && c.arfcn === cell.arfcn));
+    if (declared) return { enodeb: declared.enodeb, how: "declared" };
+    const owners = new Set(Object.values(learned2).filter((l) => l.pci === cell.pci).map((l) => l.enodeb));
+    return owners.size === 1 ? { enodeb: [...owners][0], how: "probable" } : null;
+  }
+  function matchSites(sites2, learned2, received2) {
+    const owned = received2.map((c) => ({ ...c, id: identify(c, sites2, learned2) }));
+    return sites2.map((site) => {
+      const cells = owned.filter((c) => c.id?.enodeb === site.enodeb);
+      const known = site.cells.length > 0 || Object.values(learned2).some((l) => l.enodeb === site.enodeb);
+      let status = known ? "not received" : "unknown";
+      if (cells.some((c) => c.connected)) status = "connected";
+      else if (cells.some((c) => c.id.how !== "probable")) status = "received";
+      else if (cells.length) status = "probable";
+      return { ...site, status, received: cells };
+    });
+  }
+
+  // src/features/sites.js
+  var MAX_LEARNED = 500;
+  var RECEIVED_TTL = 2 * 60 * 1e3;
+  var STABLE_SAMPLES = 3;
+  var sites = storage.get("sites", []);
+  var learned = storage.get("learned", {});
+  var ownArfcns = storage.get("own_arfcns", {});
+  var plmn = "";
+  var isOwnArfcn = (arfcn) => (ownArfcns[plmn] || []).includes(Number(arfcn));
+  function learnArfcns(d, arfcns) {
+    plmn = d.rmcc && d.rmnc ? `${d.rmcc}-${d.rmnc}` : "unknown";
+    const fresh = arfcns.filter((a) => a && !isOwnArfcn(a));
+    if (!fresh.length) return;
+    ownArfcns = { ...ownArfcns, [plmn]: [...ownArfcns[plmn] || [], ...new Set(fresh)] };
+    storage.set("own_arfcns", ownArfcns);
+  }
+  var received = /* @__PURE__ */ new Map();
+  var candidate = { id: "", count: 0 };
+  var current = null;
+  var learnedCells = () => learned;
+  var connectedCell = () => current;
+  var siteStatus = () => matchSites(sites, learned, receivedCells());
+  function receivedCells(now = Date.now()) {
+    for (const [key, c] of received) if (now - c.time > RECEIVED_TTL) received.delete(key);
+    return [...received.values()].sort((a, b) => (parseFloat(b.rsrp) || -999) - (parseFloat(a.rsrp) || -999));
+  }
+  function saveSite(site) {
+    sites = [...sites.filter((s2) => s2.enodeb !== site.enodeb), site].sort((a, b) => a.enodeb - b.enodeb);
+    storage.set("sites", sites);
+  }
+  function removeSite(enodeb) {
+    sites = sites.filter((s2) => s2.enodeb !== enodeb);
+    storage.set("sites", sites);
+  }
+  function forgetLearned() {
+    learned = {};
+    storage.set("learned", learned);
+    ownArfcns = {};
+    storage.set("own_arfcns", ownArfcns);
+  }
+  function observe(d, now = Date.now()) {
+    if (!networkFlags(d.network_type).lte) {
+      current = null;
+      candidate = { id: "", count: 0 };
       return;
-    var nr_type = S.signal.is_5g_nsa ? "1" : "0";
-    // Both unlocks require developer session — ensure it once, then chain
-    ensure_developer_login(function () {
-      get_ad_token(function (ad) {
-        ajax_post(
-          {
-            isTest: "false",
-            goformId: "BAND_SELECT",
-            is_gw_band: "0",
-            gw_band_mask: "0",
-            is_lte_band: "1",
-            lte_band_mask: "0xA3E2AB0908DF",
-            AD: ad,
-          },
-          function (raw_lte) {
-            var jl = parse_result(raw_lte);
-            get_ad_token(function (ad2) {
-              ajax_post(
-                {
-                  isTest: "false",
-                  goformId: "WAN_PERFORM_NR5G_SANSA_BAND_LOCK",
-                  nr5g_band_mask: "",
-                  type: nr_type,
-                  AD: ad2,
-                },
-                function (raw_nr) {
-                  var jn = parse_result(raw_nr);
-                  var lte_ok = jl.result === "success";
-                  var nr_ok = jn.result === "success";
-                  if (lte_ok && nr_ok) {
-                    toast("All band locks removed (LTE + NR)", "ok");
-                  } else {
-                    toast(
-                      "Partial: LTE=" +
-                        (lte_ok ? "OK" : "FAIL") +
-                        " NR=" +
-                        (nr_ok ? "OK" : "FAIL"),
-                      lte_ok || nr_ok ? "warn" : "error",
-                    );
-                  }
-                },
-              );
-            });
-          },
-        );
-      });
-    });
-  };
+    }
+    const [main, ...carriers] = parseLteCells(d);
+    if (parseCellId(d.cell_id)) learnArfcns(d, [main, ...carriers].map((c) => Number(c.arfcn)));
+    for (const c of received.values()) c.connected = false;
+    const add = (pci, arfcn, rsrp, rsrq, connected = false) => {
+      if (pci === null || !arfcn) return;
+      received.set(cellKey(pci, arfcn), { pci, arfcn, rsrp, rsrq, connected, sameCarrier: isOwnArfcn(arfcn), time: now });
+    };
+    parseNeighbors(d.ngbr_cell_info).forEach((c) => add(c.pci, c.arfcn, c.rsrp, c.rsrq));
+    carriers.forEach((c) => add(c.pci, Number(c.arfcn), c.rsrp[0], c.rsrq));
+    add(main.pci, Number(main.arfcn), main.rsrp[0], main.rsrq, true);
+    const cell = parseCellId(d.cell_id);
+    if (!cell || main.pci === null || !Number(main.arfcn)) {
+      current = null;
+      candidate = { id: "", count: 0 };
+      return;
+    }
+    const id = `${cell.eci}/${main.pci}/${main.arfcn}`;
+    candidate = { id, count: candidate.id === id ? candidate.count + 1 : 1 };
+    if (candidate.count < STABLE_SAMPLES) {
+      current = null;
+      return;
+    }
+    current = { enodeb: cell.enodeb, sector: cell.sector, pci: main.pci, arfcn: Number(main.arfcn), band: main.band };
+    if (candidate.count === STABLE_SAMPLES) {
+      learned[cellKey(main.pci, main.arfcn)] = { ...current, seen: now };
+      const keys = Object.keys(learned);
+      if (keys.length > MAX_LEARNED) delete learned[keys.sort((a, b) => learned[a].seen - learned[b].seen)[0]];
+      storage.set("learned", learned);
+    }
+  }
 
-  window.zte_lte_cell_lock = function (reset) {
-    var params;
-    if (reset) {
-      params = ["", ""];
-    } else {
-      var dp = parseInt(S.signal.lte_pci || "0", 16);
-      var de = S.signal.wan_active_channel || "";
-      var inp = prompt(
-        "PCI,EARFCN (e.g., 116,3350)\nDefault = current cell",
-        dp + "," + de,
-      );
-      if (!inp || !inp.trim()) return;
-      params = inp.split(",");
-      if (params.length < 2 || isNaN(params[0]) || isNaN(params[1])) {
-        toast("Invalid input", "error");
+  // src/features/bands.js
+  var NR_TYPES = { SA: "0", NSA: "1" };
+  async function setNetworkMode(mode) {
+    if (!mode) {
+      const answer = await ask({
+        title: "Custom network mode",
+        text: "Examples: WL_AND_5G, LTE_AND_5G, Only_5G, Only_LTE, WCDMA_AND_LTE, Only_WCDMA, Only_GSM",
+        fields: [{ name: "mode", label: "BearerPreference", value: "WL_AND_5G" }]
+      });
+      if (!answer || !answer.mode) return;
+      mode = answer.mode;
+    }
+    await send("SET_BEARER_PREFERENCE", { BearerPreference: mode });
+    toast(`Network mode: ${mode}`, "ok");
+  }
+  var sendLteMask = (mask) => send("BAND_SELECT", { is_gw_band: "0", gw_band_mask: "0", is_lte_band: "1", lte_band_mask: mask });
+  var sendNrBands = (kind, bands) => send("WAN_PERFORM_NR5G_SANSA_BAND_LOCK", { nr5g_band_mask: bands.join(","), type: NR_TYPES[kind] });
+  async function lockLteBands(bands) {
+    await ensureDeveloper();
+    await sendLteMask(encodeLteMask(bands));
+    toast(`LTE locked to ${bands.map((b) => `B${b}`).join(" + ")}`, "ok");
+  }
+  var names = (bands) => bands.map((b) => `n${b}`).join(" + ");
+  var FIELDS = { SA: "nr5g_sa_band_lock", NSA: "nr5g_nsa_band_lock" };
+  async function rememberNr() {
+    const d = await get(Object.values(FIELDS).join(","));
+    storage.set("previous_nr", { SA: decodeNrBands(d[FIELDS.SA]), NSA: decodeNrBands(d[FIELDS.NSA]) });
+  }
+  async function watch5g() {
+    toast("Waiting for 5G… start a download or a speed test: in NSA it is often enabled only under traffic.", "info");
+    await sleep(8e3);
+    const deadline = Date.now() + 9e4;
+    while (Date.now() < deadline) {
+      const d = await get(SIGNAL_FIELDS.join(",")).catch(() => ({}));
+      const [cell] = parseNrCells(d);
+      if (cell) {
+        toast(`5G active on ${cell.band}: RSRP ${cell.rsrp[0] || "—"} dBm, SINR ${cell.sinr[0] || "—"} dB`, "ok");
         return;
       }
-      // Validate PCI range (0-503)
-      var pci_val = parseInt(params[0]);
-      if (pci_val < 0 || pci_val > 503) {
-        toast("PCI must be between 0 and 503", "error");
-        return;
-      }
+      await sleep(2e3);
     }
-    get_ad_token(function (ad) {
-      ajax_post(
-        {
-          isTest: "false",
-          goformId: "LTE_LOCK_CELL_SET",
-          lte_pci_lock: params[0],
-          lte_earfcn_lock: params[1],
-          AD: ad,
-        },
-        function (raw) {
-          var j = parse_result(raw);
-          if (j.result === "success") {
-            var msg = reset ? "LTE Cell lock removed." : "LTE Cell lock set.";
-            if (confirm(msg + "\nReboot now?")) window.zte_reboot(true);
-            else toast(msg, "ok");
-          } else toast("LTE Cell lock error", "error");
-        },
-      );
-    });
+    toast("No 5G within 90 seconds. LTE keeps working; you can restore the previous 5G lock.", "warn");
+  }
+  async function lockNrBands(bands, kinds = ["SA", "NSA"]) {
+    await ensureDeveloper();
+    await rememberNr();
+    for (const kind of kinds) await sendNrBands(kind, bands);
+    toast(`5G locked to ${names(bands)} (${kinds.join(" + ")})`, "ok");
+    watch5g();
+  }
+  async function restoreNrBands() {
+    const previous = storage.get("previous_nr");
+    if (!previous) throw new Error("There is no previous 5G lock to restore");
+    const label = (list) => list.length ? names(list) : "all bands";
+    if (!await confirmAction("Restore the previous 5G lock?", `SA: ${label(previous.SA)}. NSA: ${label(previous.NSA)}.`, "Restore")) return;
+    await ensureDeveloper();
+    await rememberNr();
+    for (const kind of ["SA", "NSA"]) await sendNrBands(kind, previous[kind].length ? previous[kind] : ALL_NR_BANDS);
+    toast("Previous 5G lock restored", "ok");
+  }
+  async function unlockBands({ lte = false, nr = [] }) {
+    const what = [lte && "LTE", nr.length && `5G ${nr.join(" + ")}`].filter(Boolean).join(" and ");
+    if (!await confirmAction(`Remove the ${what} band lock?`, "The router will be free to use every supported band. The connection may drop for a few seconds.")) return;
+    await ensureDeveloper();
+    if (lte) await sendLteMask(ALL_LTE_MASK);
+    if (nr.length) await rememberNr();
+    for (const kind of nr) await sendNrBands(kind, ALL_NR_BANDS);
+    toast(`${what} band lock removed`, "ok");
+    if (nr.length) watch5g();
+  }
+
+  // src/features/explore.js
+  var DEFAULT_BANDS = [1, 3, 7, 8, 20, 28];
+  var BAND_TIMEOUT = 35e3;
+  var ORPHAN_AFTER = 6e4;
+  var KEY = "restore_lte_mask";
+  var running = false;
+  var cancelled = false;
+  var cancelExplore = () => {
+    cancelled = true;
   };
-
-  window.zte_nr_cell_lock = function (reset) {
-    var lv;
-    if (reset) {
-      lv = "";
-    } else {
-      var nc = parse_nr_cells();
-      var df = "";
-      if (nc.length > 0) {
-        var c = nc[0];
-        df =
-          c.pci + "," + c.arfcn + "," + (c.band || "").replace("n", "") + ",30";
-      }
-      lv = prompt("PCI,ARFCN,BAND,SCS (e.g., 202,639936,78,30)", df);
-      if (!lv || !lv.trim()) return;
-      var p = lv.split(",");
-      if (
-        p.length < 4 ||
-        isNaN(p[0]) ||
-        isNaN(p[1]) ||
-        isNaN(p[2]) ||
-        ["15", "30", "60", "120", "240"].indexOf((p[3] || "").trim()) === -1
-      ) {
-        toast("Invalid input. SCS: 15/30/60/120/240", "error");
-        return;
-      }
-    }
-    get_ad_token(function (ad) {
-      ajax_post(
-        {
-          isTest: "false",
-          goformId: "NR5G_LOCK_CELL_SET",
-          nr5g_cell_lock: lv,
-          AD: ad,
-        },
-        function (raw) {
-          var j = parse_result(raw);
-          if (j.result === "success") {
-            var msg = reset ? "5G Cell lock removed." : "5G Cell lock set.";
-            if (confirm(msg + "\nReboot now?")) window.zte_reboot(true);
-            else toast(msg, "ok");
-          } else toast("5G Cell lock error", "error");
-        },
-      );
-    });
-  };
-
-  window.zte_bridge_mode = function (en) {
-    if (!confirm((en ? "Enable" : "Disable") + " bridge mode and reboot?"))
-      return;
-    get_ad_token(function (ad) {
-      ajax_post(
-        {
-          isTest: "false",
-          goformId: "OPERATION_MODE",
-          opMode: en ? "LTE_BRIDGE" : "PPP",
-          ethernet_port_specified: "1",
-          AD: ad,
-        },
-        function () {
-          toast(
-            "Bridge mode " + (en ? "enabled" : "disabled") + ". Rebooting...",
-            "ok",
-          );
-          window.zte_reboot(true);
-        },
-      );
-    });
-  };
-
-  window.zte_arp_proxy = function (en) {
-    if (!confirm((en ? "Enable" : "Disable") + " ARP proxy and reboot?"))
-      return;
-    get_ad_token(function (ad) {
-      ajax_post(
-        {
-          isTest: "false",
-          goformId: "ARP_PROXY_SWITCH",
-          arp_proxy_switch: en ? 1 : 0,
-          AD: ad,
-        },
-        function () {
-          toast("ARP proxy " + (en ? "enabled" : "disabled"), "ok");
-          window.zte_reboot(true);
-        },
-      );
-    });
-  };
-
-  // ─────────────────────────────────────────────
-  //  APN + DNS
-  //  Navigates to the router's APN settings page and
-  //  auto-reveals hidden DNS fields (prefer_dns_manual /
-  //  standby_dns_manual) which are present in the page
-  //  but hidden by default in the stock firmware UI.
-  // ─────────────────────────────────────────────
-  window.zte_open_apn_dns = function () {
-    // Navigate to the APN settings hash
-    window.location.hash = "apn_setting";
-
-    // Poll until the page renders, then unhide DNS rows
-    var tries = 0;
-    var t = setInterval(function () {
-      tries++;
-      var found = false;
-
-      // Try to show any element whose id or name contains "dns"
-      document
-        .querySelectorAll(
-          "[id*='dns'],[name*='dns'],[id*='DNS'],[name*='DNS']," +
-            ".dns_row,.dns-row,[class*='dns']",
-        )
-        .forEach(function (el) {
-          el.style.display = "";
-          el.style.visibility = "visible";
-          // also show parent tr/div if hidden
-          var p = el.parentElement;
-          if (
-            p &&
-            (p.style.display === "none" ||
-              getComputedStyle(p).display === "none")
-          ) {
-            p.style.display = "";
-          }
-          found = true;
-        });
-
-      // Also generically unhide rows/divs that contain the word "DNS" in their text
-      document
-        .querySelectorAll("tr,div.form-group,div.row,li")
-        .forEach(function (el) {
-          if (
-            el.textContent &&
-            /dns/i.test(el.textContent) &&
-            (el.style.display === "none" ||
-              el.classList.contains("hide") ||
-              el.classList.contains("hidden"))
-          ) {
-            el.style.display = "";
-            el.classList.remove("hide", "hidden");
-            found = true;
-          }
-        });
-
-      if (found || tries >= 40) {
-        clearInterval(t);
-        if (found) toast("APN settings open — DNS fields revealed", "ok");
-        else
-          toast(
-            "APN page open — DNS fields not found (may already be visible)",
-            "info",
-          );
-      }
-    }, 250);
-  };
-
-  // ─────────────────────────────────────────────
-  //  FORCE BTS HOP — Disconnect + Reconnect WAN
-  //  Does NOT reboot the router. Sends DISCONNECT_NETWORK
-  //  then CONNECT_NETWORK after a short delay, causing the
-  //  modem to re-attach and potentially land on a different BTS.
-  // ─────────────────────────────────────────────
-  window.zte_bts_hop = function () {
-    if (
-      !confirm(
-        "Force BTS Hop?\n\n" +
-          "The modem will disconnect and reconnect to the network.\n" +
-          "This is NOT a reboot — connection will resume in 10-20 seconds.\n" +
-          "It may attach to a different BTS.",
-      )
-    )
-      return;
-
-    get_ad_token(function (ad) {
-      ajax_post(
-        { isTest: "false", goformId: "DISCONNECT_NETWORK", AD: ad },
-        function () {
-          toast("WAN disconnecting... reconnecting in 8s", "warn");
-          setTimeout(function () {
-            get_ad_token(function (ad2) {
-              ajax_post(
-                { isTest: "false", goformId: "CONNECT_NETWORK", AD: ad2 },
-                function () {
-                  toast("WAN reconnect sent", "ok");
-                },
-                function () {
-                  toast("Reconnect error — try manually", "error");
-                },
-              );
-            });
-          }, 8000);
-        },
-        function () {
-          toast("WAN disconnect error", "error");
-        },
-      );
-    });
-  };
-
-  window.zte_reboot = function (force) {
-    if (!force && !confirm("Reboot the router?")) return;
-    get_ad_token(function (ad) {
-      ajax_post(
-        { isTest: "false", goformId: "REBOOT_DEVICE", AD: ad },
-        function () {
-          toast("Router rebooting...", "warn");
-        },
-      );
-    });
-  };
-
-  window.zte_version_info = function () {
-    ajax_get(
-      { cmd: "hardware_version,web_version,wa_inner_version,cr_version" },
-      function (a) {
-        alert(
-          "HW: " +
-            a.hardware_version +
-            "\nWEB: " +
-            a.web_version +
-            "\nWA INNER: " +
-            a.wa_inner_version +
-            "\nCR: " +
-            a.cr_version,
-        );
-      },
-    );
-  };
-
-  // ── Show Hidden Menus toggle ─────────────────────────────────────────────
-  // S.hidden_active persists across page navigations (hash changes).
-  // apply_hidden_menus() is called on every hash change when active.
-  S.hidden_active = CFG.show_hidden_default;
-
-  function apply_hidden_menus() {
-    if (!S.hidden_active) return;
-    document.querySelectorAll(".hide").forEach(function (el) {
-      if (!el.dataset.zteUnhidden) {
-        el.classList.remove("hide");
-        el.dataset.zteUnhidden = "1";
-        var tag = document.createElement("span");
-        tag.style.cssText = "font-size:10px;color:#888;margin-left:4px;";
-        tag.textContent = "[hidden]";
-        el.appendChild(tag);
-      }
-    });
-    if (document.getElementById("ipv4_section"))
-      document.querySelectorAll("#ipv4_section .row").forEach(function (r) {
-        r.style.display = "block";
-      });
-  }
-
-  // Hook hash changes so hidden menus are re-applied after navigation
-  window.addEventListener("hashchange", function () {
-    // Page content re-renders on hash change; re-apply after a short delay
-    setTimeout(apply_hidden_menus, 600);
-    setTimeout(apply_hidden_menus, 1500);
-  });
-  // Also run on a slow interval to catch dynamically injected .hide elements
-  setInterval(apply_hidden_menus, 2000);
-
-  window.zte_show_hidden = function () {
-    S.hidden_active = !S.hidden_active;
-    var btn = document.getElementById("zte_hidden_btn");
-    if (btn) {
-      btn.className = "zte_btn" + (S.hidden_active ? " ok" : "");
-      btn.textContent = S.hidden_active ? "👁 Hidden Menus: ON" : "👁 Hidden Menus: OFF";
-    }
-    if (S.hidden_active) {
-      apply_hidden_menus();
-      toast("Hidden menus: ON", "ok");
-    } else {
-      toast("Hidden menus: OFF — reload page to re-hide", "info");
-    }
-  };
-
-  window.zte_test_connection = function () {
-    var s = Date.now();
-    ajax_get(
-      { cmd: "loginfo" },
-      function () {
-        toast("Router OK — " + (Date.now() - s) + " ms", "ok");
-      },
-      function () {
-        toast("Router unreachable!", "error");
-      },
-    );
-  };
-
-  window.zte_copy_signal = function () {
-    var d = S.signal;
-    var lc = parse_lte_cells();
-    var nc = parse_nr_cells();
-    var enb = calc_enodeb(d.cell_id || "");
-    var lines = [
-      "=== ZTE Signal Report — " + new Date().toLocaleString() + " ===",
-      "Provider: " + (d.network_provider_fullname || "N/A"),
-      "Network Type: " + (d.network_type || "N/A"),
-      "Bands: " +
-        ([get_band_info(lc), get_band_info(nc)].filter(Boolean).join(" + ") ||
-          "N/A"),
-      "eNodeB: " + (enb !== null ? enb : "N/A"),
-      "Cell ID: " + (d.cell_id || "N/A"),
-      "WAN IP: " + (d.wan_ipaddr || "N/A"),
-      "MCC-MNC: " + (d.rmcc && d.rmnc ? d.rmcc + "-" + d.rmnc : "N/A"),
-    ];
-    if (lc.length > 0) {
-      var c = lc[0];
-      lines.push(
-        "LTE RSRP1: " +
-          c.rsrp1 +
-          " dBm | RSRQ: " +
-          c.rsrq +
-          " dB | SINR1: " +
-          c.sinr1 +
-          " dB | BW: " +
-          c.bandwidth +
-          " MHz | EARFCN: " +
-          c.earfcn +
-          " | PCI: " +
-          c.pci,
-      );
-    }
-    if (nc.length > 0) {
-      var c2 = nc[0];
-      lines.push(
-        "5G  RSRP1: " +
-          c2.rsrp1 +
-          " dBm | RSRQ: " +
-          c2.rsrq +
-          " dB | SINR: " +
-          c2.sinr +
-          " dB | BW: " +
-          c2.bandwidth +
-          " MHz | ARFCN: " +
-          c2.arfcn +
-          " | PCI: " +
-          c2.pci,
-      );
-      if (nc.length > 1) {
-        lines.push("5G NR CA: " + nc.length + " component carriers aggregated");
-        for (var nri = 1; nri < nc.length; nri++) {
-          var sc = nc[nri];
-          lines.push(
-            "  NR SCell #" +
-              nri +
-              ": " +
-              sc.band +
-              " | RSRP: " +
-              (sc.rsrp1 || "—") +
-              " dBm | RSRQ: " +
-              (sc.rsrq || "—") +
-              " dB | SINR: " +
-              (sc.sinr || "—") +
-              " dB | BW: " +
-              (sc.bandwidth || "—") +
-              " MHz | ARFCN: " +
-              (sc.arfcn || "—") +
-              " | PCI: " +
-              (sc.pci || "—"),
-          );
-        }
-      }
-    }
-    var text = lines.join("\n");
-    if (navigator.clipboard)
-      navigator.clipboard.writeText(text).then(function () {
-        toast("Signal copied!", "ok");
-      });
-    else prompt("Copy:", text);
-  };
-
-  // ─────────────────────────────────────────────
-  //  TRAFFIC & DEVICE — FORMAT HELPERS
-  // ─────────────────────────────────────────────
-  function fmt_bytes(bytes) {
-    var b = parseInt(bytes) || 0;
-    if (b < 1024) return b + " B";
-    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
-    if (b < 1024 * 1024 * 1024) return (b / 1024 / 1024).toFixed(2) + " MB";
-    return (b / 1024 / 1024 / 1024).toFixed(2) + " GB";
-  }
-
-  function fmt_speed(bps) {
-    var b = parseInt(bps) || 0;
-    if (b < 1024) return b + " B/s";
-    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB/s";
-    return (b / 1024 / 1024).toFixed(2) + " MB/s";
-  }
-
-  function fmt_time(secs) {
-    var s = parseInt(secs) || 0;
-    var h = Math.floor(s / 3600);
-    var m = Math.floor((s % 3600) / 60);
-    var sec = s % 60;
-    return (
-      String(h).padStart(2, "0") +
-      ":" +
-      String(m).padStart(2, "0") +
-      ":" +
-      String(sec).padStart(2, "0")
-    );
-  }
-
-  // ─────────────────────────────────────────────
-  //  TRAFFIC POLLING
-  // ─────────────────────────────────────────────
-  function get_traffic() {
-    ajax_get({ cmd: TRAFFICINFO }, function (a) {
-      if (!a) return;
-      var t = S.traffic;
-      TRAFFICINFO.split(",").forEach(function (k) {
-        t[k] = a[k] !== undefined ? a[k] : "";
-      });
-      update_traffic(t);
-    });
-  }
-
-  function update_traffic(t) {
-    // Speeds
-    scv("zte_tx_speed", fmt_speed(t.realtime_tx_thrpt));
-    scv("zte_rx_speed", fmt_speed(t.realtime_rx_thrpt));
-    // Session
-    zset("zte_sess_time", fmt_time(t.realtime_time));
-    zset("zte_sess_tx", fmt_bytes(t.realtime_tx_bytes));
-    zset("zte_sess_rx", fmt_bytes(t.realtime_rx_bytes));
-    var sess_tot =
-      (parseInt(t.realtime_tx_bytes) || 0) +
-      (parseInt(t.realtime_rx_bytes) || 0);
-    zset("zte_sess_total", fmt_bytes(sess_tot));
-    // Monthly
-    if (t.date_month) zset("zte_month_label", "Month: " + t.date_month);
-    zset("zte_month_tx", fmt_bytes(t.monthly_tx_bytes));
-    zset("zte_month_rx", fmt_bytes(t.monthly_rx_bytes));
-    var month_tot =
-      (parseInt(t.monthly_tx_bytes) || 0) + (parseInt(t.monthly_rx_bytes) || 0);
-    zset("zte_month_total", fmt_bytes(month_tot));
-    zset("zte_month_time", fmt_time(t.monthly_time));
-    // Keep session seconds in S for the session info row
-    S.realtime_secs = parseInt(t.realtime_time) || 0;
-    update_session_info();
-  }
-
-  function update_session_info() {
-    var el = document.getElementById("zte_session_info");
-    if (!el) return;
-    var secs = S.realtime_secs || 0;
-    var sessTxt = fmt_time(secs);
-    var extra = "";
-    if (CFG.ip_cycle_hours > 0) {
-      var cycleSecs = CFG.ip_cycle_hours * 3600;
-      var remaining = cycleSecs - (secs % cycleSecs);
-      // Colour: red when < 5 min, orange when < 15 min
-      var colour = remaining < 300 ? "#D32F2F" : remaining < 900 ? "#E65100" : "#388E3C";
-      extra = ' &nbsp;<span style="font-size:10px;color:' + colour + ';font-weight:700;" '
-            + 'title="Time until next automatic IP reassignment">IP ↻ ' + fmt_time(remaining) + '</span>';
-    }
-    el.innerHTML = sessTxt + extra;
-    ztoggle("zte_session_row", true);
-  }
-
-  window.zte_reset_traffic = function () {
-    if (
-      !confirm(
-        "Reset traffic counters?\n\nThis will clear session and monthly statistics.",
-      )
-    )
-      return;
-    get_ad_token(function (ad) {
-      ajax_post(
-        { isTest: "false", goformId: "RESET_DATA_COUNTER", AD: ad },
-        function (raw) {
-          var j = parse_result(raw);
-          if (j.result === "success") toast("Traffic counters reset", "ok");
-          else toast("Reset failed: " + JSON.stringify(j), "error");
-        },
-      );
-    });
-  };
-
-  // ─────────────────────────────────────────────
-  //  DEVICE INFO POLLING
-  // ─────────────────────────────────────────────
-  function get_device_info() {
-    ajax_get({ cmd: DEVICEINFO }, function (a) {
-      if (!a) return;
-      var d = S.device;
-      DEVICEINFO.split(",").forEach(function (k) {
-        d[k] = a[k] !== undefined ? a[k] : "";
-      });
-      update_device(d);
-    });
-  }
-
-  function update_device(d) {
-    // SIM
-    zset("zte_dev_modem_state", d.modem_main_state || "—");
-    zset("zte_dev_pin_status", d.pin_status !== "" ? d.pin_status : "—");
-    zset("zte_dev_imsi", d.imsi || "—");
-    zset("zte_dev_msisdn", d.msisdn || "—");
-    // Hardware
-    zset("zte_dev_imei", d.imei || "—");
-    zset("zte_dev_firmware", d.wa_inner_version || "—");
-    zset("zte_dev_hw_version", d.hardware_version || "—");
-    zset("zte_dev_web_version", d.web_version || "—");
-    zset("zte_dev_mac", d.mac_address || "—");
-    // Network
-    zset("zte_dev_lan_ip", d.lan_ipaddr || "—");
-    zset("zte_dev_wan_ipv6", d.ipv6_wan_ipaddr || "—");
-    zset("zte_dev_wan_mode", d.opms_wan_mode || "—");
-    zset("zte_dev_pdp_type", d.pdp_type || "—");
-    zset("zte_dev_lan_domain", d.lan_domain || "—");
-    // GPS
-    var lat = d.gps_lat || "";
-    var lon = d.gps_lon || "";
-    if (lat && lon && lat !== "" && lon !== "") {
-      zset("zte_dev_gps_lat", lat);
-      zset("zte_dev_gps_lon", lon);
-      var mapUrl = "https://www.google.com/maps?q=" + lat + "," + lon;
-      var el = zel("zte_dev_gps_map");
-      if (el) {
-        el.href = mapUrl;
-        el.style.display = "";
-      }
-      ztoggle("zte_dev_gps_row", true);
-    } else {
-      ztoggle("zte_dev_gps_row", false);
-    }
-  }
-
-  // ─────────────────────────────────────────────
-  //  CSS — LIGHT BLUE THEME
-  // ─────────────────────────────────────────────
-  function inject_css() {
-    if (zel("zte_tm_style")) return;
-    var s = document.createElement("style");
-    s.id = "zte_tm_style";
-    s.textContent = [
-      "#zte_panel{position:fixed;top:12px;left:12px;z-index:2147483646;width:440px;max-height:94vh;",
-      "background:#FFFFFF;color:#37474F;border-radius:12px;box-shadow:0 8px 32px rgba(0,0,0,.15);",
-      'font-family:"Segoe UI",Verdana,sans-serif;font-size:12px;border:1px solid #B0BEC5;',
-      "display:flex;flex-direction:column;}",
-      "#zte_panel *{box-sizing:border-box;}",
-      "#zte_hdr{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;",
-      "background:linear-gradient(135deg,#1976D2,#1565C0);border-radius:12px 12px 0 0;cursor:move;user-select:none;border-bottom:1px solid #1565C0;",
-      "position:sticky;top:0;z-index:10;flex-shrink:0;}",
-      "#zte_hdr h2{margin:0;font-size:13px;font-weight:700;color:#FFFFFF;letter-spacing:.5px;}",
-      "#zte_status_dot{width:10px;height:10px;border-radius:50%;background:#78909C;display:inline-block;margin-right:6px;transition:background .5s;}",
-      ".zte_hdr_btns{display:flex;gap:4px;}",
-      ".zte_icon_btn{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.3);color:#FFFFFF;cursor:pointer;font-size:13px;",
-      "padding:2px 7px;border-radius:5px;line-height:1;font-family:inherit;}",
-      ".zte_icon_btn:hover{background:rgba(255,255,255,.3);}",
-      "#zte_body{padding:10px;background:#FAFAFA;overflow-y:auto;flex:1;scrollbar-width:thin;scrollbar-color:#90A4AE #E3F2FD;}",
-      "#zte_body::-webkit-scrollbar{width:8px;}",
-      "#zte_body::-webkit-scrollbar-track{background:#E3F2FD;border-radius:4px;}",
-      "#zte_body::-webkit-scrollbar-thumb{background:#90A4AE;border-radius:4px;}",
-      "#zte_body::-webkit-scrollbar-thumb:hover{background:#78909C;}",
-      "#zte_panel .zte_value,#zte_panel td,#zte_panel .zte_label{user-select:text;-webkit-user-select:text;-moz-user-select:text;cursor:text;}",
-      "#zte_panel .zte_value::selection,#zte_panel td::selection{background:#1976D2;color:#fff;}",
-      ".zte_sec{background:#FFFFFF;border-radius:8px;padding:8px 10px;margin-bottom:8px;border:1px solid #E0E0E0;box-shadow:0 1px 3px rgba(0,0,0,.05);}",
-      ".zte_sec_title{font-size:10px;text-transform:uppercase;letter-spacing:1px;color:#1976D2;margin-bottom:6px;font-weight:700;}",
-      ".zte_row{display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid #ECEFF1;}",
-      ".zte_row:last-child{border-bottom:none;}",
-      ".zte_label{color:#78909C;font-size:11px;flex-shrink:0;}",
-      ".zte_value{color:#37474F;font-weight:600;font-size:11px;text-align:right;word-break:break-all;}",
-      ".zte_value.good{color:#2E7D32!important;}",
-      ".zte_value.warn{color:#F57C00!important;}",
-      ".zte_value.bad{color:#C62828!important;}",
-      ".zte_enodeb{color:#7B1FA2!important;font-size:14px!important;font-weight:900!important;}",
-      ".zte_cell_card{background:#F5F5F5;border-radius:6px;padding:7px 9px;margin-bottom:6px;border-left:3px solid #1976D2;}",
-      ".zte_cell_card.lte{border-left-color:#1976D2;}",
-      ".zte_cell_card.nr{border-left-color:#2E7D32;}",
-      ".zte_cell_card.nr.nr_ca_scell{border-left-color:#9C27B0;}",
-      ".zte_cell_card.umts{border-left-color:#F57C00;}",
-      ".zte_cell_card h4{margin:0 0 5px;font-size:11px;color:#1565C0;font-weight:700;}",
-      ".zte_grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 8px;}",
-      ".zte_btn_grid{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:5px;}",
-      ".zte_btn{background:#FFFFFF;border:1px solid #B0BEC5;color:#37474F;border-radius:6px;padding:6px 8px;",
-      "cursor:pointer;font-size:11px;text-align:center;transition:background .2s,border-color .2s;font-family:inherit;}",
-      ".zte_btn:hover{background:#E3F2FD;border-color:#1976D2;color:#1976D2;}",
-      ".zte_btn.danger:hover{border-color:#C62828;color:#C62828;background:#FFEBEE;}",
-      ".zte_btn.ok:hover{border-color:#2E7D32;color:#2E7D32;background:#E8F5E9;}",
-      ".zte_btn.warn:hover{border-color:#E65100;color:#E65100;background:#FFF3E0;}",
-      ".zte_btn.scan_active{background:#E8F5E9;border-color:#2E7D32;color:#2E7D32;}",
-      ".zte_btn.full{grid-column:1/-1;}",
-      ".zte_bandrow{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px;}",
-      ".zte_chip{background:#E3F2FD;border-radius:4px;padding:3px 8px;font-size:11px;cursor:pointer;",
-      "border:1px solid #BBDEFB;transition:all .2s;color:#1565C0;}",
-      ".zte_chip:hover{background:#1976D2;border-color:#1976D2;color:#FFFFFF;}",
-      "#zte_scan_panel{background:#F5F5F5;border-radius:8px;padding:10px;margin-top:8px;border:1px solid #E0E0E0;}",
-      "#zte_scan_panel table{width:100%;border-collapse:collapse;font-size:11px;}",
-      "#zte_scan_panel th{color:#78909C;font-size:10px;font-weight:600;padding:3px 6px;border-bottom:1px solid #E0E0E0;text-align:left;}",
-      "#zte_scan_panel td{padding:3px 6px;border-bottom:1px solid #ECEFF1;}",
-      "#zte_scan_panel tr:hover td{background:#E3F2FD;}",
-      "#zte_footer{text-align:center;color:#90A4AE;font-size:10px;padding:6px 0 4px;background:#FAFAFA;flex-shrink:0;}",
-    ].join("");
-    document.head.appendChild(s);
-  }
-
-  // ─────────────────────────────────────────────
-  //  HTML PANEL
-  // ─────────────────────────────────────────────
-  function inject_html() {
-    if (zel("zte_panel")) return;
-    inject_css();
-
-    var lte_cards = "";
-    for (var i = 0; i < 6; i++) {
-      lte_cards +=
-        '<div class="zte_cell_card lte" id="lte_' +
-        (i + 1) +
-        '" style="display:none">' +
-        "<h4>LTE #" +
-        (i + 1) +
-        ' — <span id="__lte_signal_' +
-        i +
-        '_band">—</span></h4>' +
-        '<div class="zte_grid2">' +
-        "<div>" +
-        '<div class="zte_row" id="lte_' +
-        (i + 1) +
-        '_rsrp"><span class="zte_label">RSRP1</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_rsrp1">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">RSRP2</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_rsrp2">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">RSRP3</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_rsrp3">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">RSRP4</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_rsrp4">—</span></div>' +
-        '<div class="zte_row" id="lte_' +
-        (i + 1) +
-        '_rsrq"><span class="zte_label">RSRQ</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_rsrq">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">RSSI</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_rssi">—</span></div>' +
-        "</div>" +
-        "<div>" +
-        '<div class="zte_row" id="lte_' +
-        (i + 1) +
-        '_sinr"><span class="zte_label">SINR1</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_sinr1">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">SINR2</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_sinr2">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">SINR3</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_sinr3">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">SINR4</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_sinr4">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">EARFCN</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_earfcn">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">PCI</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_pci">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">BW</span><span class="zte_value" id="__lte_signal_' +
-        i +
-        '_bandwidth">—</span></div>' +
-        "</div>" +
-        "</div></div>";
-    }
-
-    var nr_cards = "";
-    for (var j = 0; j < 6; j++) {
-      nr_cards +=
-        '<div class="zte_cell_card nr" id="5g_' +
-        (j + 1) +
-        '" style="display:none">' +
-        "<h4>" +
-        (j === 0 ? "5G PCell" : "5G SCell #" + j) +
-        ' — <span id="__nr_signal_' +
-        j +
-        '_band">—</span>' +
-        ' <span id="__nr_signal_' +
-        j +
-        '_info_text" style="font-size:10px;color:#F57C00"></span></h4>' +
-        '<div class="zte_grid2">' +
-        '<div class="zte_row"><span class="zte_label">RSRP1</span><span class="zte_value" id="__nr_signal_' +
-        j +
-        '_rsrp1">—</span></div>' +
-        '<div class="zte_row" id="' +
-        (j === 0 ? "5g_1_rsrp2" : "") +
-        '"><span class="zte_label">RSRP2</span><span class="zte_value" id="__nr_signal_' +
-        j +
-        '_rsrp2">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">SINR</span><span class="zte_value" id="__nr_signal_' +
-        j +
-        '_sinr">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">RSRQ</span><span class="zte_value" id="__nr_signal_' +
-        j +
-        '_rsrq">—</span></div>' +
-        '<div class="zte_row" id="' +
-        (j === 0 ? "5g_1_arfcn" : "") +
-        '"><span class="zte_label">ARFCN</span><span class="zte_value" id="__nr_signal_' +
-        j +
-        '_arfcn">—</span></div>' +
-        '<div class="zte_row"><span class="zte_label">PCI</span><span class="zte_value" id="__nr_signal_' +
-        j +
-        '_pci">—</span></div>' +
-        '<div class="zte_row" id="' +
-        (j === 0 ? "5g_1_bandwidth" : "") +
-        '"><span class="zte_label">BW</span><span class="zte_value" id="__nr_signal_' +
-        j +
-        '_bandwidth">—</span></div>' +
-        "</div></div>";
-    }
-
-    var panel = document.createElement("div");
-    panel.id = "zte_panel";
-    panel.innerHTML =
-      '<div id="zte_hdr">' +
-      '<h2><span id="zte_status_dot"></span>ZTE Advanced Router Panel</h2>' +
-      '<div class="zte_hdr_btns">' +
-      '<button class="zte_icon_btn" onclick="window.zte_test_connection()" title="Test Connection">⚡</button>' +
-      '<button class="zte_icon_btn" id="zte_min_btn" title="Minimize">−</button>' +
-      "</div>" +
-      "</div>" +
-      '<div id="zte_body">' +
-      // ── NETWORK ──────────────────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">Network</div>' +
-      '<div class="zte_row"><span class="zte_label">Provider</span><span class="zte_value" id="network_provider_fullname">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Type</span><span class="zte_value" id="network_type">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Bands</span><span class="zte_value" id="__bandinfo">—</span></div>' +
-      '<div class="zte_row" id="lte_ca_active_tr"><span class="zte_label">LTE CA</span><span class="zte_value" id="ca_active">—</span></div>' +
-      '<div class="zte_row" id="nr_ca_active_tr" style="display:none"><span class="zte_label">5G NR CA</span><span class="zte_value" id="nr_ca_active">—</span></div>' +
-      '<div class="zte_row" id="zte_enodeb_row">' +
-      '<span class="zte_label">eNodeB (BTS)</span>' +
-      '<span class="zte_value zte_enodeb" id="zte_enodeb_val" title="eNodeB ID = Cell ID >> 8">—</span>' +
-      "</div>" +
-      '<div class="zte_row" id="cell"><span class="zte_label">Cell ID / Sector</span><span class="zte_value" id="cell_id">—</span></div>' +
-      '<div class="zte_row" id="5g_cell"><span class="zte_label">5G Cell ID</span><span class="zte_value" id="nr5g_cell_id">—</span></div>' +
-      '<div class="zte_row" id="wanipinfo"><span class="zte_label">WAN IP</span><span class="zte_value" id="wan_ipaddr">—</span></div>' +
-      '<div class="zte_row" id="txp"><span class="zte_label">TX Power</span><span class="zte_value" id="tx_power">—</span></div>' +
-      '<div class="zte_row" id="temperature"><span class="zte_label">Temp</span><span class="zte_value" id="temps">—</span></div>' +
-      '<div class="zte_row" id="zte_mccmnc_row"><span class="zte_label">MCC-MNC</span><span class="zte_value" id="zte_mccmnc">—</span></div>' +
-      '<div class="zte_row" id="zte_session_row"><span class="zte_label">Session</span><span class="zte_value" id="zte_session_info">—</span></div>' +
-      '<div class="zte_row" id="zte_lock_row" style="display:none;"><span class="zte_label">Cell Lock</span><span class="zte_value" id="zte_lock_status">—</span></div>' +
-      "</div>" +
-      // ── LTE SIGNAL ────────────────────────────
-      '<div class="zte_sec"><div class="zte_sec_title">LTE Signal</div>' +
-      lte_cards +
-      "</div>" +
-      // ── 5G SIGNAL ─────────────────────────────
-      '<div class="zte_sec">' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">' +
-      '<span class="zte_sec_title" style="margin-bottom:0">5G Signal (NR)</span>' +
-      '<span id="zte_5g_bands_row" style="font-size:10px;display:none;"><span id="zte_5g_active_bands">—</span></span>' +
-      "</div>" +
-      nr_cards +
-      "</div>" +
-      // ── UMTS ───────────────────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_cell_card umts" id="umts_signal_container" style="display:none">' +
-      '<h4>UMTS<span id="umts_signal_table_main_band"></span></h4>' +
-      '<div class="zte_grid2">' +
-      '<div class="zte_row"><span class="zte_label">RSCP1</span><span class="zte_value" id="rscp_1">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">ECIO1</span><span class="zte_value" id="ecio_1">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">RSCP2</span><span class="zte_value" id="rscp_2">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">ECIO2</span><span class="zte_value" id="ecio_2">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">RSCP3</span><span class="zte_value" id="rscp_3">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">ECIO3</span><span class="zte_value" id="ecio_3">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">RSCP4</span><span class="zte_value" id="rscp_4">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">ECIO4</span><span class="zte_value" id="ecio_4">—</span></div>' +
-      "</div>" +
-      "</div>" +
-      "</div>" +
-      // ── NEIGHBOR CELLS ───────────────────────────
-      '<div class="zte_sec" id="ngbr_cells" style="display:none">' +
-      '<div class="zte_sec_title">Neighbor Cells</div>' +
-      '<div id="ngbr_cell_info_content"></div>' +
-      "</div>" +
-      // ── BTS SCAN ───────────────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">BTS Scan & Force Connect</div>' +
-      '<div style="font-size:10px;color:#78909C;margin-bottom:6px;">' +
-      "Scan collects neighbor cells for " +
-      CFG.scanTotalTime / 1000 +
-      "s. " +
-      '"Force Connect" applies cell lock on PCI+EARFCN and reboots router.' +
-      "</div>" +
-      '<div class="zte_btn_grid">' +
-      '<button class="zte_btn ok" id="zte_scan_btn" onclick="window.zte_bts_scan()">🔍 Start Scan</button>' +
-      '<button class="zte_btn danger" onclick="window.zte_stop_scan(false)">⏹ Stop Scan</button>' +
-      '<button class="zte_btn full" onclick="window.zte_force_connect_enodeb()">📡 Force Connect via eNodeB...</button>' +
-      '<button class="zte_btn danger full" onclick="window.zte_remove_cell_lock()">🔓 Remove Cell Lock</button>' +
-      '<button class="zte_btn warn full" onclick="window.zte_bts_hop()">🔀 Force BTS Hop (disconnect/reconnect WAN)</button>' +
-      "</div>" +
-      '<div id="zte_scan_panel" style="display:none;margin-top:8px;">' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-      '<span id="zte_scan_status" style="color:#1976D2;font-size:11px;">—</span>' +
-      '<span style="font-size:10px;color:#78909C;">RSRP | eNodeB | PCI | EARFCN | RSRQ</span>' +
-      "</div>" +
-      "<table><thead><tr>" +
-      "<th>RSRP</th><th>eNodeB</th><th>PCI</th><th>EARFCN</th><th>RSRQ</th><th>Status</th><th></th>" +
-      '</tr></thead><tbody id="zte_scan_tbody"></tbody></table>' +
-      "</div>" +
-      "</div>" +
-      // ── NETWORK MODE ──────────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">Network Mode</div>' +
-      '<div class="zte_btn_grid">' +
-      '<button class="zte_btn" onclick="window.zte_set_net_mode(\'WL_AND_5G\')">Auto</button>' +
-      '<button class="zte_btn" onclick="window.zte_set_net_mode(\'Only_5G\')">5G SA</button>' +
-      '<button class="zte_btn" onclick="window.zte_set_net_mode(\'LTE_AND_5G\')">5G NSA</button>' +
-      '<button class="zte_btn" onclick="window.zte_set_net_mode(\'4G_AND_5G\')">5G+LTE</button>' +
-      '<button class="zte_btn" onclick="window.zte_set_net_mode(\'Only_LTE\')">LTE Only</button>' +
-      '<button class="zte_btn" onclick="window.zte_set_net_mode(\'Only_WCDMA\')">3G Only</button>' +
-      '<button class="zte_btn full" onclick="window.zte_set_net_mode(null)">✏ Custom...</button>' +
-      "</div>" +
-      "</div>" +
-      // ── LTE BANDS ───────────────────────────────
-      '<div class="zte_sec">' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-      '<span class="zte_sec_title" style="margin-bottom:0">LTE Bands</span>' +
-      '<span style="font-size:10px;">Lock: <span id="zte_lte_band_lock_status" style="font-weight:700">—</span></span>' +
-      "</div>" +
-      '<div class="zte_bandrow">' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'1\')">B1</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'3\')">B3</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'7\')">B7</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'8\')">B8</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'20\')">B20</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'28\')">B28</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'1+3\')">B1+3</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'1+3+7\')">B1+3+7</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'1+3+20\')">B1+3+20</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'1+3+7+20\')">B1+3+7+20</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(\'3+20\')">B3+20</span>' +
-      '<span class="zte_chip" onclick="window.zte_lte_band(null)">✏ Custom</span>' +
-      "</div>" +
-      '<button class="zte_btn danger" style="width:100%;margin-top:7px;" onclick="window.zte_lte_band_unlock()">🔓 Remove LTE Band Lock</button>' +
-      "</div>" +
-      // ── 5G BANDS ────────────────────────────────
-      '<div class="zte_sec">' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">' +
-      '<span class="zte_sec_title" style="margin-bottom:0">5G Bands (NR)</span>' +
-      '<span id="zte_nr_band_lock_row" style="font-size:10px;display:none;">Lock: <span id="zte_nr_band_lock_status" style="font-weight:700">—</span></span>' +
-      "</div>" +
-      '<div class="zte_bandrow">' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'1\')">N1</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'3\')">N3</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'7\')">N7</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'28\')">N28</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'38\')">N38</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'75\')">N75</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'78\')">N78</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'38+78\')">N38+78</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'3+38+78\')">N3+38+78</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(\'28+78\')">N28+78</span>' +
-      '<span class="zte_chip" onclick="window.zte_nr_band(null)">✏ Custom</span>' +
-      "</div>" +
-      '<button class="zte_btn danger" style="width:100%;margin-top:7px;" onclick="window.zte_nr_band_unlock()">🔓 Remove NR Band Lock</button>' +
-      "</div>" +
-      // ── REMOVE ALL BAND LOCKS ───────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">Band Lock — Global Reset</div>' +
-      '<div style="font-size:10px;color:#78909C;margin-bottom:7px;">' +
-      "Removes ALL band restrictions (LTE + NR). The router will freely choose any available band." +
-      "</div>" +
-      '<button class="zte_btn danger" style="width:100%;" onclick="window.zte_unlock_all_bands()">🔓 Remove ALL Band Locks (LTE + NR)</button>' +
-      "</div>" +
-      // ── CELL LOCK ──────────────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">Manual Cell Lock</div>' +
-      '<div class="zte_btn_grid">' +
-      '<button class="zte_btn" onclick="window.zte_lte_cell_lock(false)">🔒 LTE Lock</button>' +
-      '<button class="zte_btn danger" onclick="window.zte_lte_cell_lock(true)">🔓 LTE Unlock</button>' +
-      '<button class="zte_btn" onclick="window.zte_nr_cell_lock(false)">🔒 5G Lock</button>' +
-      '<button class="zte_btn danger" onclick="window.zte_nr_cell_lock(true)">🔓 5G Unlock</button>' +
-      "</div>" +
-      "</div>" +
-      // ── APN + DNS ──────────────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">APN + DNS</div>' +
-      '<div style="font-size:10px;color:#78909C;margin-bottom:8px;">' +
-      "Opens the router APN settings page and reveals the hidden DNS fields." +
-      "</div>" +
-      '<button class="zte_btn ok" style="width:100%;" onclick="window.zte_open_apn_dns()">⚙️ Open APN Settings &amp; Reveal DNS Fields</button>' +
-      "</div>" +
-      // ── TRAFFIC STATISTICS ─────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">Traffic Statistics</div>' +
-      '<div class="zte_row"><span class="zte_label">⬆ Upload</span><span class="zte_value" id="zte_tx_speed">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">⬇ Download</span><span class="zte_value" id="zte_rx_speed">—</span></div>' +
-      '<div style="font-size:10px;color:#1976D2;font-weight:700;margin:6px 0 3px;">Current Session</div>' +
-      '<div class="zte_row"><span class="zte_label">Duration</span><span class="zte_value" id="zte_sess_time">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Sent</span><span class="zte_value" id="zte_sess_tx">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Received</span><span class="zte_value" id="zte_sess_rx">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Total session</span><span class="zte_value" id="zte_sess_total">—</span></div>' +
-      '<div style="font-size:10px;color:#1976D2;font-weight:700;margin:6px 0 3px;" id="zte_month_label">Monthly</div>' +
-      '<div class="zte_row"><span class="zte_label">Sent</span><span class="zte_value" id="zte_month_tx">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Received</span><span class="zte_value" id="zte_month_rx">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Total month</span><span class="zte_value" id="zte_month_total">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Connected time</span><span class="zte_value" id="zte_month_time">—</span></div>' +
-      '<button class="zte_btn danger" style="width:100%;margin-top:8px;" onclick="window.zte_reset_traffic()">↺ Reset Counters</button>' +
-      "</div>" +
-      // ── DEVICE INFO ────────────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">Device Info</div>' +
-      '<div style="font-size:10px;color:#1976D2;font-weight:700;margin-bottom:3px;">SIM</div>' +
-      '<div class="zte_row"><span class="zte_label">SIM Status</span><span class="zte_value" id="zte_dev_modem_state">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">PIN Status</span><span class="zte_value" id="zte_dev_pin_status">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">IMSI</span><span class="zte_value" id="zte_dev_imsi">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">MSISDN</span><span class="zte_value" id="zte_dev_msisdn">—</span></div>' +
-      '<div style="font-size:10px;color:#1976D2;font-weight:700;margin:6px 0 3px;">Hardware</div>' +
-      '<div class="zte_row"><span class="zte_label">IMEI</span><span class="zte_value" id="zte_dev_imei">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Firmware</span><span class="zte_value" id="zte_dev_firmware" style="font-size:10px;">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">HW Version</span><span class="zte_value" id="zte_dev_hw_version">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Web Version</span><span class="zte_value" id="zte_dev_web_version" style="font-size:10px;">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">MAC Address</span><span class="zte_value" id="zte_dev_mac">—</span></div>' +
-      '<div style="font-size:10px;color:#1976D2;font-weight:700;margin:6px 0 3px;">Network</div>' +
-      '<div class="zte_row"><span class="zte_label">LAN IP</span><span class="zte_value" id="zte_dev_lan_ip">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">WAN IPv6</span><span class="zte_value" id="zte_dev_wan_ipv6" style="font-size:10px;word-break:break-all;">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">WAN Mode</span><span class="zte_value" id="zte_dev_wan_mode">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">PDP Type</span><span class="zte_value" id="zte_dev_pdp_type">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">LAN Domain</span><span class="zte_value" id="zte_dev_lan_domain">—</span></div>' +
-      '<div id="zte_dev_gps_row" style="display:none;">' +
-      '<div style="font-size:10px;color:#1976D2;font-weight:700;margin:6px 0 3px;">GPS</div>' +
-      '<div class="zte_row"><span class="zte_label">Latitude</span><span class="zte_value" id="zte_dev_gps_lat">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">Longitude</span><span class="zte_value" id="zte_dev_gps_lon">—</span></div>' +
-      '<div class="zte_row"><span class="zte_label">📍 Map</span><span class="zte_value"><a id="zte_dev_gps_map" href="#" target="_blank" style="color:#1976D2;">Open in Maps</a></span></div>' +
-      "</div>" +
-      "</div>" +
-      // ── ADVANCED ───────────────────────────────
-      '<div class="zte_sec">' +
-      '<div class="zte_sec_title">Advanced</div>' +
-      '<div class="zte_btn_grid">' +
-      '<button class="zte_btn" onclick="window.zte_bridge_mode(true)">Bridge ON</button>' +
-      '<button class="zte_btn danger" onclick="window.zte_bridge_mode(false)">Bridge OFF</button>' +
-      '<button class="zte_btn" onclick="window.zte_arp_proxy(true)">ARP Proxy ON</button>' +
-      '<button class="zte_btn danger" onclick="window.zte_arp_proxy(false)">ARP Proxy OFF</button>' +
-      '<button id="zte_hidden_btn" onclick="window.zte_show_hidden()"' +
-      (S.hidden_active ? ' class="zte_btn ok">👁 Hidden Menus: ON' : ' class="zte_btn">👁 Hidden Menus: OFF') +
-      '</button>' +
-      '<button class="zte_btn" onclick="window.zte_enable_auto_login()">🔑 Auto Login</button>' +
-      '<button class="zte_btn" onclick="window.zte_developer_login()">🛠 Developer Login</button>' +
-      '<button class="zte_btn" onclick="window.zte_go_developer_options()">⚙ Developer Options</button>' +
-      '<button class="zte_btn ok" onclick="window.zte_copy_signal()">📋 Copy Signal</button>' +
-      '<button class="zte_btn" onclick="window.zte_version_info()">ℹ️ Version</button>' +
-      '<button class="zte_btn danger full" onclick="window.zte_reboot(false)">🔄 Reboot Router</button>' +
-      "</div>" +
-      "</div>" +
-      "</div>" +
-      // ── BUY ME A COFFEE ────────────────────────
-      (CFG.bmac
-        ? '<div class="zte_sec" style="text-align:center;background:#FFF8E1;border-color:#FFE082;">' +
-          '<div style="font-size:11px;color:#78909C;margin-bottom:8px;">If this panel was helpful to you, consider a small tip ☕</div>' +
-          '<a href="https://buymeacoffee.com/cerix" target="_blank" rel="noopener noreferrer" ' +
-          'style="display:inline-block;background:#FFDD00;color:#000000;font-weight:700;font-size:13px;' +
-          "padding:9px 22px;border-radius:8px;text-decoration:none;border:2px solid #F0C800;" +
-          'transition:background .2s,transform .1s;" ' +
-          "onmouseover=\"this.style.background='#FFE84D'\" onmouseout=\"this.style.background='#FFDD00'\">" +
-          "☕ Buy Me a Coffee — Cerix" +
-          "</a>" +
-          "</div>"
-        : "") +
-      "</div>" +
-      '<div id="zte_footer">ZTE Panel v' +
-      CFG.version +
-      " · by Cerix · drag header to move</div>";
-
-    document.body.appendChild(panel);
-    make_draggable(panel);
-    make_minimizable(panel);
-  }
-
-  // ─────────────────────────────────────────────
-  //  DRAG & MINIMIZE
-  // ─────────────────────────────────────────────
-  function make_draggable(panel) {
-    var h = panel.querySelector("#zte_hdr");
-    if (!h) return;
-    var ox = 0,
-      oy = 0,
-      mx = 0,
-      my = 0;
-    h.addEventListener("mousedown", function (e) {
-      if (e.target.tagName === "BUTTON") return;
-      e.preventDefault();
-      mx = e.clientX;
-      my = e.clientY;
-      document.addEventListener("mousemove", mv);
-      document.addEventListener("mouseup", mu);
-    });
-    function mv(e) {
-      ox = mx - e.clientX;
-      oy = my - e.clientY;
-      mx = e.clientX;
-      my = e.clientY;
-      panel.style.top = panel.offsetTop - oy + "px";
-      panel.style.left = panel.offsetLeft - ox + "px";
-    }
-    function mu() {
-      document.removeEventListener("mousemove", mv);
-      document.removeEventListener("mouseup", mu);
-    }
-  }
-
-  function make_minimizable(panel) {
-    var btn = panel.querySelector("#zte_min_btn");
-    var body = panel.querySelector("#zte_body");
-    if (!btn || !body) return;
-    var col = false;
-    btn.addEventListener("click", function () {
-      col = !col;
-      body.style.display = col ? "none" : "";
-      btn.textContent = col ? "+" : "−";
-      var hdr = panel.querySelector("#zte_hdr");
-      if (hdr) hdr.style.borderRadius = col ? "12px" : "12px 12px 0 0";
-    });
-  }
-
-  // ─────────────────────────────────────────────
-  //  INIT
-  // ─────────────────────────────────────────────
-  function start_polling() {
-    if (S.init_done) return;
-    S.init_done = true;
-    inject_html();
-    get_status();
-    setInterval(get_status, CFG.pollInterval);
-    get_traffic();
-    setInterval(get_traffic, CFG.trafficPollInterval);
-    get_device_info();
-    setInterval(get_device_info, CFG.devicePollInterval);
-    setInterval(prevent_logout, CFG.logoutPrevention);
-    toast("ZTE Panel v" + CFG.version + " active", "ok");
-    console.log("[ZTE] Polling started every", CFG.pollInterval, "ms");
-  }
-
-  function auto_login_then_start() {
-    if (have_hash()) {
-      check_login(
-        function () {
-          console.log("[ZTE] Already logged in.");
-          start_polling();
-        },
-        function () {
-          console.log("[ZTE] Auto-login...");
-          perform_login(function () {
-            start_polling();
-            var n = 0;
-            var t = setInterval(function () {
-              window.location.hash = "home";
-              if (++n >= 10) clearInterval(t);
-            }, 100);
-          });
-        },
-      );
-    } else {
-      var t = setInterval(function () {
-        if (++S.init_retry_count > CFG.maxInitRetries) {
-          clearInterval(t);
-          console.warn("[ZTE] Login timeout.");
+  var warnBeforeLeaving = (e) => e.preventDefault();
+  async function restore(mask) {
+    let error;
+    for (let i = 0; i < 4; i++) {
+      try {
+        await ensureDeveloper();
+        await sendLteMask(mask);
+        const { lte_band_lock: now } = await get("lte_band_lock");
+        if (decodeLteMask(now).join() === decodeLteMask(mask).join() || !isLteLocked(mask) && !isLteLocked(now)) {
+          storage.remove(KEY);
           return;
         }
-        check_login(function () {
-          clearInterval(t);
-          start_polling();
-        });
-      }, CFG.initRetryInterval);
+        error = new Error("the router kept another value");
+      } catch (err) {
+        error = err;
+      }
+      await sleep(3e3);
     }
+    throw new Error(`Original LTE bands NOT restored: set ${decodeLteMask(mask).map((b) => `B${b}`).join("+")} by hand (${error.message})`);
   }
-
-  // SHA256 — clean implementation with verified test vectors
-  // Always inject and use OUR implementation to avoid the router page's
-  // potentially broken window.SHA256 (seen returning init constants = 6A09E667...).
-  function inject_sha256() {
-    window.SHA256 = function sha256(str) {
-      function rr(val, n) { return (val >>> n) | (val << (32 - n)); }
-      function s0(x)  { return rr(x,  7) ^ rr(x, 18) ^ (x >>>  3); }
-      function s1(x)  { return rr(x, 17) ^ rr(x, 19) ^ (x >>> 10); }
-      function S0(x)  { return rr(x,  2) ^ rr(x, 13) ^ rr(x, 22); }
-      function S1(x)  { return rr(x,  6) ^ rr(x, 11) ^ rr(x, 25); }
-      function Ch(x,y,z)  { return (x & y) ^ (~x & z); }
-      function Maj(x,y,z) { return (x & y) ^ (x & z) ^ (y & z); }
-
-      var K = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
-        0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
-        0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
-        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
-        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5,
-        0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-      ];
-
-      // UTF-8 encode
-      var bytes = unescape(encodeURIComponent(str));
-      var len = bytes.length;
-
-      // Build message words (big-endian 32-bit)
-      var words = [];
-      for (var i = 0; i < len; i++)
-        words[i >> 2] = (words[i >> 2] || 0) | (bytes.charCodeAt(i) << (24 - (i % 4) * 8));
-
-      // Padding
-      words[len >> 2] = (words[len >> 2] || 0) | (0x80 << (24 - (len % 4) * 8));
-      var padded_len = (((len + 9) >> 6) + 1) * 16;
-      words[padded_len - 1] = len * 8;         // low 32-bits of bit length
-      words[padded_len - 2] = (len / 0x20000000) | 0;  // high 32-bits
-
-      // Initial hash values
-      var H = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-      ];
-
-      // Process blocks
-      for (var blk = 0; blk < padded_len; blk += 16) {
-        var W = [];
-        for (var t = 0; t < 16; t++) W[t] = words[blk + t] | 0;
-        for (var t = 16; t < 64; t++)
-          W[t] = (s1(W[t-2]) + W[t-7] + s0(W[t-15]) + W[t-16]) | 0;
-
-        var a = H[0], b = H[1], c2 = H[2], d = H[3],
-            e = H[4], f = H[5], g = H[6], h = H[7];
-
-        for (var t = 0; t < 64; t++) {
-          var T1 = (h + S1(e) + Ch(e,f,g) + K[t] + W[t]) | 0;
-          var T2 = (S0(a) + Maj(a,b,c2)) | 0;
-          h = g; g = f; f = e;
-          e = (d + T1) | 0;
-          d = c2; c2 = b; b = a;
-          a = (T1 + T2) | 0;
+  async function explore(onProgress) {
+    if (running) return null;
+    if (storage.get(KEY)) throw new Error("Another exploration is running or was interrupted: reload the page");
+    const { lte_band_lock: before } = await get("lte_band_lock");
+    const original = isLteLocked(before) ? encodeLteMask(decodeLteMask(before)) : ALL_LTE_MASK;
+    const bands = isLteLocked(before) ? decodeLteMask(before) : DEFAULT_BANDS;
+    if (!await confirmAction(
+      "Explore the other cells?",
+      `The router is limited to one band at a time (${bands.map((b) => `B${b}`).join(", ")}), then the current bands are restored. Internet will drop or slow down for up to ${Math.ceil(bands.length * BAND_TIMEOUT / 6e4)} minutes. Keep this page open.`,
+      "Explore"
+    )) return null;
+    await ensureDeveloper();
+    running = true;
+    cancelled = false;
+    addEventListener("beforeunload", warnBeforeLeaving);
+    const found = [];
+    const remember = () => storage.set(KEY, { mask: original, time: Date.now() });
+    try {
+      for (const band of bands) {
+        if (cancelled) break;
+        onProgress(`Trying B${band}…`);
+        remember();
+        await sendLteMask(encodeLteMask([band]));
+        const deadline = Date.now() + BAND_TIMEOUT;
+        while (Date.now() < deadline && !cancelled) {
+          await sleep(1e3);
+          remember();
+          const cell = connectedCell();
+          if (cell?.band === `B${band}`) {
+            found.push(cell);
+            break;
+          }
         }
-
-        H[0] = (H[0] + a)  | 0;
-        H[1] = (H[1] + b)  | 0;
-        H[2] = (H[2] + c2) | 0;
-        H[3] = (H[3] + d)  | 0;
-        H[4] = (H[4] + e)  | 0;
-        H[5] = (H[5] + f)  | 0;
-        H[6] = (H[6] + g)  | 0;
-        H[7] = (H[7] + h)  | 0;
       }
-
-      // Produce hex string
-      var hex = "";
-      for (var i = 0; i < 8; i++) {
-        hex += ("00000000" + (H[i] >>> 0).toString(16)).slice(-8);
+    } finally {
+      onProgress("Restoring the original bands…");
+      try {
+        await restore(original);
+      } finally {
+        running = false;
+        removeEventListener("beforeunload", warnBeforeLeaving);
       }
-      // Return UPPERCASE to match the behaviour of paswordAlgorithmsCookie
-      return hex.toUpperCase();
-    };
-
-    if (!window.hex_md5) window.hex_md5 = window.SHA256;
-    console.log("[ZTE] SHA256 builtin injected (UPPERCASE output)");
+    }
+    return { found, tried: bands.length, cancelled };
+  }
+  async function recoverInterrupted() {
+    let pending = storage.get(KEY);
+    while (pending && Date.now() - pending.time < ORPHAN_AFTER) {
+      await sleep(5e3);
+      if (running) return;
+      pending = storage.get(KEY);
+    }
+    if (!pending) return;
+    if (await confirmAction(
+      "Restore the LTE bands?",
+      "An exploration was interrupted and the router may still be limited to a single band.",
+      "Restore"
+    )) await restore(pending.mask);
+    else storage.remove(KEY);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────────
-  //  SHA MODE — controlled by CFG.sha_mode
-  //  "page"    → router page's window.SHA256 (= paswordAlgorithmsCookie)
-  //              natively UPPERCASE, identical behaviour to the browser
-  //  "builtin" → our embedded SHA256 implementation (also returns UPPERCASE)
-  //              useful if the page hasn't loaded window.SHA256 yet
-  // ─────────────────────────────────────────────────────────────────────────────
-  function setup_hash() {
-    var mode = CFG.sha_mode || "page";
+  // src/features/history.js
+  var samples = [];
+  var value = (v) => Number.isNaN(parseFloat(v)) ? null : parseFloat(v);
+  function record(signal2, time = Date.now()) {
+    const [lte] = parseLteCells(signal2);
+    const [nr] = parseNrCells(signal2);
+    samples.push({
+      time,
+      type: signal2.network_type || "",
+      lteCell: lte ? `${lte.band}/${lte.pci}` : "",
+      nrCell: nr ? `${nr.band}/${nr.pci}` : "",
+      lteRsrp: value(lte?.rsrp[0]),
+      nrRsrp: value(nr?.rsrp[0]),
+      lteSinr: value(lte?.sinr[0]),
+      nrSinr: value(nr?.sinr[0])
+    });
+    if (samples.length > CFG.historySamples) samples.splice(0, samples.length - CFG.historySamples);
+  }
+  function toCsv(rows = samples) {
+    const cols = ["type", "lteCell", "lteRsrp", "lteSinr", "nrCell", "nrRsrp", "nrSinr"];
+    return [
+      ["time", ...cols].join(","),
+      ...rows.map((s2) => [new Date(s2.time).toISOString(), ...cols.map((c) => s2[c] ?? "")].join(","))
+    ].join("\n");
+  }
 
-    if (mode === "builtin") {
-      inject_sha256(); // our implementation → window.SHA256 = builtin UPPERCASE
-      S.hash_fn = window.SHA256;
-      console.log("[ZTE] sha_mode=builtin — using embedded SHA256");
-      return true;
+  // src/features/system.js
+  async function rebootNow() {
+    await send("REBOOT_DEVICE").catch((err) => {
+      if (!(err instanceof TypeError) && err.name !== "TimeoutError") throw err;
+    });
+    toast("Router rebooting…", "warn");
+  }
+  async function reboot() {
+    if (await confirmAction("Reboot the router?", "The connection drops for a couple of minutes.", "Reboot")) await rebootNow();
+  }
+  async function offerReboot(message) {
+    if (await confirmAction(message, "A reboot may be needed to apply it. Reboot now?", "Reboot")) await rebootNow();
+  }
+  async function setBridge(on) {
+    const text2 = on ? "The router stops routing: this page may become unreachable until you disable bridge mode or reset the router. It reboots now." : "The router goes back to normal routing and reboots now.";
+    if (!await confirmAction(`${on ? "Enable" : "Disable"} bridge mode?`, text2)) return;
+    await send("OPERATION_MODE", { opMode: on ? "LTE_BRIDGE" : "PPP", ethernet_port_specified: "1" });
+    await rebootNow();
+  }
+  async function setArpProxy(on) {
+    if (!await confirmAction(`${on ? "Enable" : "Disable"} ARP proxy?`, "The router reboots to apply it.")) return;
+    await send("ARP_PROXY_SWITCH", { arp_proxy_switch: on ? "1" : "0" });
+    await rebootNow();
+  }
+  async function resetTraffic() {
+    if (!await confirmAction("Reset traffic counters?", "Session and monthly statistics are cleared.")) return;
+    await send("RESET_DATA_COUNTER");
+    toast("Traffic counters reset", "ok");
+  }
+  async function testConnection() {
+    const start2 = performance.now();
+    await get("loginfo");
+    toast(`Router OK: ${Math.round(performance.now() - start2)} ms`, "ok");
+  }
+  async function reconnectWan() {
+    if (!await confirmAction(
+      "Reconnect the mobile network?",
+      "Internet drops for 10-20 seconds. The modem gets a new IP and may attach to another cell."
+    )) return;
+    await send("DISCONNECT_NETWORK");
+    toast("Disconnecting…", "warn");
+    for (let i = 0; i < 15; i++) {
+      await sleep(1e3);
+      const { ppp_status: status } = await get("ppp_status").catch(() => ({}));
+      if (status === "ppp_disconnected") break;
     }
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await send("CONNECT_NETWORK");
+        toast("Reconnecting…", "ok");
+        return;
+      } catch (err) {
+        if (attempt === 3) throw new Error(`Reconnect failed, use Connect in the router home page (${err.message})`);
+        await sleep(3e3);
+      }
+    }
+  }
 
-    // mode === "page": use the router page's own hash function
-    // Prova SHA256 prima, poi hex_md5 come fallback
-    if (window.SHA256) {
-      S.hash_fn = window.SHA256;
-      console.log("[ZTE] sha_mode=page — using router page window.SHA256");
-      return true;
-    }
-    if (window.hex_md5) {
-      S.hash_fn = window.hex_md5;
-      console.log("[ZTE] sha_mode=page — using router page window.hex_md5 (fallback)");
-      return true;
-    }
+  // src/features/cellLock.js
+  var inRange = (v, min, max) => /^\d+$/.test(v) && Number(v) >= min && Number(v) <= max;
+  async function lockLteCell() {
+    const [cell] = parseLteCells(state.signal);
+    const answer = await ask({
+      title: "Lock LTE cell",
+      text: "Defaults to the connected cell. If it becomes unreachable the router stays without service until you unlock it.",
+      fields: [
+        { name: "pci", label: "PCI (0-503)", value: cell?.pci ?? "" },
+        { name: "earfcn", label: "EARFCN", value: cell?.arfcn ?? "" }
+      ],
+      confirmLabel: "Lock",
+      danger: true
+    });
+    if (!answer) return;
+    if (!inRange(answer.pci, 0, 503)) throw new Error("PCI must be between 0 and 503");
+    if (!inRange(answer.earfcn, 0, 68935)) throw new Error("EARFCN must be between 0 and 68935");
+    await send("LTE_LOCK_CELL_SET", { lte_pci_lock: answer.pci, lte_earfcn_lock: answer.earfcn });
+    await offerReboot("LTE cell lock set");
+  }
+  async function forceCell(cell) {
+    const text2 = `PCI ${cell.pci}, EARFCN ${cell.arfcn}. The router reboots to apply it. ` + (cell.sameCarrier ? "The router has already used this frequency, so it should belong to your operator." : "WARNING: the router has never used this frequency, so it may belong to another operator. In that case you get no service until you remove the cell lock.");
+    if (!await confirmAction("Force connection to this cell?", text2, "Lock and reboot")) return;
+    await send("LTE_LOCK_CELL_SET", { lte_pci_lock: cell.pci, lte_earfcn_lock: cell.arfcn });
+    await rebootNow();
+  }
+  async function unlockLteCell() {
+    if (!await confirmAction("Remove the LTE cell lock?", "The router will choose the cell by itself.")) return;
+    await send("LTE_LOCK_CELL_SET", { lte_pci_lock: "", lte_earfcn_lock: "" });
+    await offerReboot("LTE cell lock removed");
+  }
+  async function lockNrCell() {
+    const [cell] = parseNrCells(state.signal);
+    const band = (cell?.band || "").replace(/\D/g, "");
+    const answer = await ask({
+      title: "Lock 5G cell",
+      text: "Defaults to the connected cell. Check the SCS: usually 30 kHz on n38/n40/n77/n78, 15 kHz on n1/n3/n7/n28.",
+      fields: [
+        { name: "pci", label: "PCI (0-1007)", value: cell?.pci ?? "" },
+        { name: "arfcn", label: "ARFCN", value: cell?.arfcn ?? "" },
+        { name: "band", label: "Band", value: band },
+        { name: "scs", label: "SCS (15/30/60/120)", value: band ? defaultScs(band) : "" }
+      ],
+      confirmLabel: "Lock",
+      danger: true
+    });
+    if (!answer) return;
+    if (!inRange(answer.pci, 0, 1007)) throw new Error("PCI must be between 0 and 1007");
+    if (!inRange(answer.arfcn, 1, 3279165)) throw new Error("Invalid ARFCN");
+    if (!inRange(answer.band, 1, 261)) throw new Error("Invalid band");
+    if (!["15", "30", "60", "120"].includes(answer.scs)) throw new Error("SCS must be 15, 30, 60 or 120");
+    await send("NR5G_LOCK_CELL_SET", { nr5g_cell_lock: [answer.pci, answer.arfcn, answer.band, answer.scs].join(",") });
+    await offerReboot("5G cell lock set");
+  }
+  async function unlockNrCell() {
+    if (!await confirmAction("Remove the 5G cell lock?", "The router will choose the cell by itself.")) return;
+    await send("NR5G_LOCK_CELL_SET", { nr5g_cell_lock: "1,1,1,1" });
+    await offerReboot("5G cell lock removed");
+  }
 
-    // Page hash function not ready yet — retry on next interval
+  // src/features/scan.js
+  var running2 = null;
+  var isScanning = () => running2 !== null;
+  var stopScan = () => {
+    running2 = null;
+  };
+  async function scan(onUpdate) {
+    if (running2) return null;
+    const token = running2 = {};
+    const found = /* @__PURE__ */ new Map();
+    const steps = Math.ceil(CFG.scanTotalTime / CFG.scanInterval);
+    const list = () => [...found.values()].sort((a, b) => (parseFloat(b.rsrp) || -999) - (parseFloat(a.rsrp) || -999));
+    try {
+      for (let i = 0; i <= steps && running2 === token; i++) {
+        if (i) await sleep(CFG.scanInterval);
+        if (running2 !== token) break;
+        const d = await get("ngbr_cell_info,cell_id,wan_active_channel,lte_pci,lte_rsrp_1,lte_rsrq,network_type");
+        const mainArfcn = Number(d.wan_active_channel);
+        if (networkFlags(d.network_type).lte) {
+          for (const c of parseNeighbors(d.ngbr_cell_info)) {
+            found.set(`${c.pci}:${c.arfcn}`, { ...c, sameCarrier: isOwnArfcn(c.arfcn) });
+          }
+          const pci = parseInt(d.lte_pci, 16);
+          for (const c of found.values()) c.connected = false;
+          if (!Number.isNaN(pci) && mainArfcn) {
+            found.set(`${pci}:${mainArfcn}`, {
+              pci,
+              arfcn: mainArfcn,
+              rsrp: d.lte_rsrp_1,
+              rsrq: d.lte_rsrq,
+              enodeb: parseCellId(d.cell_id)?.enodeb,
+              connected: true,
+              sameCarrier: true
+            });
+          }
+        }
+        onUpdate(list(), Math.round(i / steps * 100));
+      }
+      return list();
+    } finally {
+      if (running2 === token) running2 = null;
+    }
+  }
+
+  // src/features/sms.js
+  function decodeSms(text2) {
+    if (!text2 || text2.length % 4 || !/^[0-9a-f]+$/i.test(text2)) return text2 || "";
+    return text2.match(/.{4}/g).map((c) => String.fromCharCode(parseInt(c, 16))).join("").replace(/\0/g, "");
+  }
+  function formatSmsDate(date) {
+    const p = String(date || "").split(",").map((v) => v.padStart(2, "0"));
+    return p.length < 5 ? "" : `20${p[0]}-${p[1]}-${p[2]} ${p[3]}:${p[4]}`;
+  }
+  async function listSms() {
+    const { messages = [] } = await query({
+      cmd: "sms_data_total",
+      page: "0",
+      data_per_page: "50",
+      mem_store: "1",
+      tags: "10",
+      order_by: "order by id desc"
+    });
+    return messages.filter((m) => m.tag === "0" || m.tag === "1").map((m) => ({
+      id: m.id,
+      // A plain phone number is short or starts with "+"; an encoded one starts with 00xx.
+      from: /^00[0-7]/.test(m.number) && m.number.length >= 12 ? decodeSms(m.number) : m.number,
+      text: decodeSms(m.content),
+      date: formatSmsDate(m.date),
+      unread: m.tag === "1"
+    }));
+  }
+  var markSmsRead = (id) => send("SET_MSG_READ", { msg_id: `${id};`, tag: "0" });
+
+  // src/features/clients.js
+  async function listClients() {
+    const [lan, wifi] = await Promise.all([
+      query({ cmd: "lan_station_list" }).catch(() => ({})),
+      query({ cmd: "station_list" }).catch(() => ({}))
+    ]);
+    const seen = /* @__PURE__ */ new Map();
+    const add = (items, link) => (Array.isArray(items) ? items : []).forEach((c) => seen.set(c.mac_addr, { name: c.hostname, ip: c.ip_addr, mac: c.mac_addr, link }));
+    add(lan.lan_station_list || lan.station_list, "LAN");
+    add(wifi.station_list, "Wi-Fi");
+    return [...seen.values()];
+  }
+
+  // src/router/apn.js
+  var SEP = "($)";
+  var DNS_PRESETS = {
+    Cloudflare: { v4: ["1.1.1.1", "1.0.0.1"], v6: ["2606:4700:4700::1111", "2606:4700:4700::1001"] },
+    Quad9: { v4: ["9.9.9.9", "149.112.112.112"], v6: ["2620:fe::fe", "2620:fe::9"] },
+    Google: { v4: ["8.8.8.8", "8.8.4.4"], v6: ["2001:4860:4860::8888", "2001:4860:4860::8844"] },
+    AdGuard: { v4: ["94.140.14.14", "94.140.15.15"], v6: ["2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"] }
+  };
+  var range = [...Array(20).keys()];
+  var UI = [
+    "profile_name",
+    "pdp_type",
+    "wan_apn",
+    "ppp_auth_mode",
+    "ppp_username",
+    "ppp_passwd",
+    "dns_mode",
+    "prefer_dns_manual",
+    "standby_dns_manual",
+    "ipv6_wan_apn",
+    "ipv6_ppp_auth_mode",
+    "ipv6_ppp_username",
+    "ipv6_ppp_passwd",
+    "ipv6_dns_mode",
+    "ipv6_prefer_dns_manual",
+    "ipv6_standby_dns_manual"
+  ];
+  var APN_FIELDS = [...range.map((i) => `APN_config${i}`), ...range.map((i) => `ipv6_APN_config${i}`)];
+  var APN_ACTIVE_FIELDS = ["apn_interface_version", "apn_mode", "m_profile_name", ...UI, ...UI.map((f) => `${f}_ui`)];
+  function parseItem(text2) {
+    const f = (text2 || "").split(SEP);
+    if (!f[0]) return null;
+    return {
+      name: f[0],
+      apn: f[1] || "",
+      auth: (f[4] || "none").toLowerCase(),
+      user: f[5] || "",
+      pass: f[6] || "",
+      pdp: f[7] || "",
+      dnsMode: f[10] || "auto",
+      dns: [f[11] || "", f[12] || ""]
+    };
+  }
+  function parseProfiles(d) {
+    return range.flatMap((index) => {
+      const v4 = parseItem(d[`APN_config${index}`]);
+      const v6 = parseItem(d[`ipv6_APN_config${index}`]);
+      const base = v4 || v6;
+      return base ? [{ index, name: base.name, pdp: base.pdp || v6?.pdp || "", v4: v4 || v6, v6: v6 || v4 }] : [];
+    });
+  }
+  function parseActive(d) {
+    const v = (field) => (Number(d.apn_interface_version) >= 2 ? d[`${field}_ui`] : d[field]) || "";
+    const part = (p) => ({
+      apn: v(`${p}wan_apn`),
+      auth: (v(`${p}ppp_auth_mode`) || "none").toLowerCase(),
+      user: v(`${p}ppp_username`),
+      pass: v(`${p}ppp_passwd`),
+      dnsMode: v(`${p}dns_mode`) || "auto",
+      dns: [v(`${p}prefer_dns_manual`), v(`${p}standby_dns_manual`)]
+    });
+    const v4 = part("");
+    const v6 = part("ipv6_");
+    return {
+      mode: d.apn_mode,
+      name: v("profile_name") || d.m_profile_name || "",
+      pdp: v("pdp_type"),
+      v4: v4.apn ? v4 : { ...v6, dnsMode: "auto", dns: ["", ""] },
+      v6: v6.apn ? v6 : { ...v4, dnsMode: "auto", dns: ["", ""] }
+    };
+  }
+  var hasV4 = (pdp) => pdp !== "IPv6";
+  var hasV6 = (pdp) => /v6/i.test(pdp);
+  function saveParams({ index, name, pdp, v4, v6 }, dns) {
+    const family = (prefix, p, servers) => ({
+      [`${prefix}wan_apn`]: p.apn,
+      [`${prefix}ppp_auth_mode`]: p.auth,
+      [`${prefix}ppp_username`]: p.user,
+      [`${prefix}ppp_passwd`]: p.pass,
+      [`${prefix}dns_mode`]: servers[0] ? "manual" : "auto",
+      [`${prefix}prefer_dns_manual`]: servers[0] || "",
+      [`${prefix}standby_dns_manual`]: servers[1] || ""
+    });
+    return {
+      apn_action: "save",
+      apn_mode: "manual",
+      profile_name: name,
+      wan_dial: "*99#",
+      apn_select: "manual",
+      pdp_type: pdp,
+      pdp_select: "auto",
+      pdp_addr: "",
+      index: String(index),
+      ...hasV4(pdp) && family("", v4, dns.v4),
+      ...hasV6(pdp) && family("ipv6_", v6, dns.v6)
+    };
+  }
+  var isIPv4 = (v) => /^(\d{1,3}\.){3}\d{1,3}$/.test(v) && v.split(".").every((n) => Number(n) <= 255);
+  function isIPv6(v) {
+    if (!/^[0-9a-f:]+$/i.test(v) || !v.includes(":")) return false;
+    try {
+      return Boolean(new URL(`http://[${v}]/`));
+    } catch {
+      return false;
+    }
+  }
+
+  // src/features/dns.js
+  var NAME = "PanelDNS";
+  var MAX_PROFILES = 10;
+  async function read() {
+    return { active: parseActive(await get(APN_ACTIVE_FIELDS.join(","))), profiles: parseProfiles(await get(APN_FIELDS.join(","))) };
+  }
+  async function describeDns() {
+    const { active } = await read();
+    const text2 = (p) => p.dnsMode === "manual" ? p.dns.filter(Boolean).join(", ") : "automatic";
+    return { profile: active.name, v4: hasV4(active.pdp) ? text2(active.v4) : "not used", v6: hasV6(active.pdp) ? text2(active.v6) : "not used" };
+  }
+  var activate = ({ mode, index, pdp }) => send("APN_PROC_EX", mode === "auto" ? { apn_mode: "auto" } : { apn_mode: "manual", apn_action: "set_default", set_default_flag: "1", pdp_type: pdp, index: String(index) });
+  async function online(seconds) {
+    await sleep(5e3);
+    for (const end = Date.now() + seconds * 1e3; Date.now() < end; await sleep(2e3)) {
+      const { ppp_status: status = "" } = await get("ppp_status").catch(() => ({}));
+      if (/(^|_)connected$/.test(status)) return true;
+    }
     return false;
   }
-
-  function ensure_jquery(cb) {
-    if (window.jQuery) {
-      window.$ = window.$ || window.jQuery;
-      return cb();
+  async function setDns(label, dns) {
+    const { active, profiles } = await read();
+    if (!active.v4.apn && !active.v6.apn) throw new Error("Could not read the current APN: DNS not changed");
+    if (!hasV6(active.pdp) && !dns.v4[0]) throw new Error("This connection is IPv4 only: enter an IPv4 DNS");
+    if (!hasV4(active.pdp) && !dns.v6[0]) throw new Error("This connection is IPv6 only: enter an IPv6 DNS");
+    if (!await confirmAction(
+      `Use ${label} DNS?`,
+      `A separate APN profile "${NAME}" is created with the settings of "${active.name}" and the new DNS. The connection restarts; if it does not come back the previous profile is restored.`
+    )) return false;
+    const mine = profiles.find((p) => p.name === NAME);
+    const inUse = active.mode === "manual" && active.name === NAME;
+    if (!mine && profiles.length >= MAX_PROFILES) throw new Error("No room for another APN profile: delete one first");
+    const index = mine ? mine.index : profiles.length ? profiles[profiles.length - 1].index + 1 : 0;
+    const before = profiles.find((p) => p.name === active.name);
+    if (active.mode === "manual" && !before) throw new Error("The active APN profile is not in the list: DNS not changed");
+    const previous = inUse ? storage.get("previous_apn") : { mode: active.mode, name: active.name, index: before?.index, pdp: active.pdp };
+    const undo = inUse ? { save: saveParams({ ...active, index }, { v4: active.v4.dns, v6: active.v6.dns }), target: { mode: "manual", index, pdp: active.pdp } } : { target: previous };
+    await send("APN_PROC_EX", saveParams({ ...active, name: NAME, index }, dns));
+    const saved = (await read()).profiles.find((p) => p.name === NAME);
+    const ok = saved && saved.index === index && (!hasV4(active.pdp) || saved.v4.dns[0] === (dns.v4[0] || "")) && (!hasV6(active.pdp) || saved.v6.dns[0].toLowerCase() === (dns.v6[0] || "").toLowerCase());
+    if (!ok) {
+      if (undo.save) await send("APN_PROC_EX", undo.save);
+      throw new Error("The router did not store the profile as expected: it was not activated");
     }
-    console.log("[ZTE] Loading jQuery...");
-    var s = document.createElement("script");
-    s.src = "https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js";
-    s.onload = function () {
-      window.$ = window.jQuery;
-      console.log("[ZTE] jQuery ready.");
-      cb();
-    };
-    s.onerror = function () {
-      toast("jQuery could not be loaded from CDN!", "error");
-    };
-    document.head.appendChild(s);
+    storage.set("previous_apn", previous);
+    toast("Restarting the connection with the new DNS…", "info");
+    let failure = "";
+    try {
+      await activate({ mode: "manual", index, pdp: active.pdp });
+      if (await online(60)) {
+        toast(`${label} DNS active`, "ok");
+        return true;
+      }
+      failure = "the connection did not come back";
+    } catch (err) {
+      failure = err.message;
+    }
+    if (undo.save) await send("APN_PROC_EX", undo.save);
+    await activate(undo.target);
+    throw new Error(`Previous APN profile restored: ${failure}`);
+  }
+  async function customDns() {
+    const answer = await ask({
+      title: "Custom DNS",
+      text: "Leave the IPv6 fields empty to keep the operator's IPv6 DNS.",
+      fields: [
+        { name: "a", label: "IPv4 primary", placeholder: "192.168.192.10" },
+        { name: "b", label: "IPv4 secondary (optional)" },
+        { name: "c", label: "IPv6 primary (optional)" },
+        { name: "d", label: "IPv6 secondary (optional)" }
+      ],
+      confirmLabel: "Next"
+    });
+    if (!answer) return false;
+    const v4 = [answer.a, answer.b].filter(Boolean);
+    const v6 = [answer.c, answer.d].filter(Boolean);
+    if (!v4.length && !v6.length) throw new Error("Enter at least one DNS server");
+    if (!v4.every(isIPv4)) throw new Error("Invalid IPv4 address");
+    if (!v6.every(isIPv6)) throw new Error("Invalid IPv6 address");
+    return setDns("custom", { v4, v6 });
+  }
+  async function automaticDns() {
+    const { active, profiles } = await read();
+    if (active.name !== NAME) throw new Error("The DNS set by this panel is not in use");
+    const previous = storage.get("previous_apn");
+    const target = previous?.mode === "auto" ? previous : profiles.find((p) => p.name === previous?.name && p.name !== NAME);
+    if (!target) throw new Error("The previous APN profile is unknown: choose it in the APN page and press Set as default");
+    if (!await confirmAction("Go back to the previous DNS?", `The APN profile "${previous.name}" becomes active again and the connection restarts.`)) return false;
+    await activate({ mode: previous.mode, index: target.index, pdp: target.pdp });
+    toast(await online(60) ? "Previous DNS restored" : "Profile restored, but the connection is not up yet", "ok");
+    return true;
   }
 
-  function bootstrap() {
-    var tries = 0;
-    function try_init() {
-      tries++;
-      if (!setup_hash()) {
-        // sha_mode="page" but the page hasn't loaded SHA256/hex_md5 yet
-        if (tries < CFG.maxInitRetries) {
-          setTimeout(try_init, CFG.initRetryInterval);
-        } else {
-          // Fallback di emergenza: usiamo la builtin
-          console.warn("[ZTE] window.SHA256 not found after " + tries + " retries, falling back to builtin");
-          inject_sha256();
-          S.hash_fn = window.SHA256;
-          run_after_hash();
-        }
+  // src/features/backup.js
+  var int = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
+  var isCell = (c) => c && int(c.pci, 0, 503) && int(c.arfcn, 0, 68935);
+  var text = (v) => String(v ?? "").slice(0, 100);
+  function createBackup() {
+    return JSON.stringify({
+      app: "zte-advanced-router-panel",
+      format: 1,
+      sites: storage.get("sites", []),
+      learned: storage.get("learned", {}),
+      ownArfcns: storage.get("own_arfcns", {}),
+      dark: storage.get("dark"),
+      showHidden: storage.get("show_hidden")
+    }, null, 2);
+  }
+  function parseBackup(raw) {
+    let d;
+    try {
+      d = JSON.parse(raw);
+    } catch {
+      throw new Error("This is not a valid backup file");
+    }
+    if (d?.app !== "zte-advanced-router-panel" || d.format !== 1) throw new Error("This is not a backup of this panel");
+    const sites2 = (Array.isArray(d.sites) ? d.sites : []).filter((s2) => s2 && int(s2.enodeb, 1, 1048575)).map((s2) => ({
+      enodeb: s2.enodeb,
+      name: text(s2.name),
+      cells: (Array.isArray(s2.cells) ? s2.cells : []).filter(isCell).map(({ pci, arfcn }) => ({ pci, arfcn }))
+    }));
+    const learned2 = {};
+    for (const c of Object.values(d.learned || {})) {
+      if (isCell(c) && int(c.enodeb, 1, 1048575)) {
+        learned2[cellKey(c.pci, c.arfcn)] = { enodeb: c.enodeb, sector: int(c.sector, 0, 255) ? c.sector : 0, pci: c.pci, arfcn: c.arfcn, band: text(c.band), seen: Number(c.seen) || 0 };
+      }
+    }
+    const ownArfcns2 = {};
+    for (const [plmn2, list] of Object.entries(d.ownArfcns || {})) {
+      if (/^(\d{3}-\d{2,3}|unknown)$/.test(plmn2) && Array.isArray(list)) ownArfcns2[plmn2] = list.filter((a) => int(a, 0, 68935));
+    }
+    return { sites: sites2, learned: learned2, ownArfcns: ownArfcns2, dark: d.dark, showHidden: d.showHidden };
+  }
+  function restoreBackup(b) {
+    const sites2 = new Map(storage.get("sites", []).map((s2) => [s2.enodeb, s2]));
+    b.sites.forEach((s2) => sites2.set(s2.enodeb, s2));
+    storage.set("sites", [...sites2.values()].sort((x, y) => x.enodeb - y.enodeb));
+    const learned2 = storage.get("learned", {});
+    for (const [k, c] of Object.entries(b.learned)) if (!learned2[k] || learned2[k].seen < c.seen) learned2[k] = c;
+    storage.set("learned", learned2);
+    const own = storage.get("own_arfcns", {});
+    for (const [k, list] of Object.entries(b.ownArfcns)) own[k] = [.../* @__PURE__ */ new Set([...own[k] || [], ...list])];
+    storage.set("own_arfcns", own);
+    if (typeof b.dark === "boolean") storage.set("dark", b.dark);
+    if (typeof b.showHidden === "boolean") storage.set("show_hidden", b.showHidden);
+  }
+
+  // src/features/report.js
+  function signalReport(d = state.signal) {
+    const lte = parseLteCells(d);
+    const nr = parseNrCells(d);
+    const id = parseCellId(d.cell_id);
+    const line = (label, c) => `${label} ${c.band} | RSRP ${c.rsrp[0] || "—"} dBm | RSRQ ${c.rsrq || "—"} dB | SINR ${c.sinr[0] || "—"} dB | BW ${c.bandwidth || "—"} MHz | ARFCN ${c.arfcn || "—"} | PCI ${c.pci ?? "—"}`;
+    return [
+      `=== ZTE signal report, ${(/* @__PURE__ */ new Date()).toLocaleString()} ===`,
+      `Provider: ${d.network_provider_fullname || "—"} (${d.rmcc || "?"}-${d.rmnc || "?"})`,
+      `Network: ${d.network_type || "—"}`,
+      `Bands: ${describeBands([...lte, ...nr]) || "—"}`,
+      `eNodeB / sector: ${id ? `${id.enodeb} / ${id.sector}` : "—"}`,
+      ...lte.map((c, i) => line(i ? `LTE SCell ${i}` : "LTE PCell", c)),
+      ...nr.map((c, i) => line(i ? `NR SCell ${i}` : "NR PCell", c))
+    ].join("\n");
+  }
+
+  // src/ui/widgets.js
+  function button(label, action, cls = "") {
+    return h("button", { type: "button", class: `zte_btn ${cls}`, onclick: async (e) => {
+      const el = e.currentTarget;
+      el.disabled = true;
+      try {
+        await action(el);
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        el.disabled = false;
+      }
+    } }, label);
+  }
+  var buttons = (...list) => h("div", { class: "zte_btns" }, list);
+  var note = (text2) => h("p", { class: "zte_note" }, text2);
+  function section(title, content, { open = true, onOpen } = {}) {
+    const key = `open_${title}`;
+    const el = h("details", { class: "zte_sec" }, h("summary", {}, title), content);
+    el.open = storage.get(key, open);
+    el.addEventListener("toggle", () => {
+      storage.set(key, el.open);
+      if (el.open && onOpen) onOpen();
+    });
+    return el;
+  }
+  function table(headers, rows) {
+    return h("div", { class: "zte_scroll" }, h(
+      "table",
+      {},
+      h("thead", {}, h("tr", {}, headers.map((t) => h("th", {}, t)))),
+      h("tbody", {}, rows.map((cells) => h("tr", {}, cells.map((c) => h("td", {}, c ?? "—")))))
+    ));
+  }
+
+  // src/ui/sitesSection.js
+  var STATUS = {
+    connected: ["★ connected", "good"],
+    received: ["● received", "good"],
+    probable: ["◐ probably received", "warn"],
+    "not received": ["○ not received now", ""],
+    unknown: ["? PCI not known yet", ""]
+  };
+  async function editSite(site = { enodeb: "", name: "", cells: [] }) {
+    const answer = await ask({
+      title: site.enodeb ? `eNodeB ${site.enodeb}` : "Add an eNodeB",
+      text: "Only the eNodeB is required: PCI and EARFCN are learned when the router connects to it. The list stays in this browser.",
+      fields: [
+        { name: "enodeb", label: "eNodeB ID (decimal)", value: site.enodeb },
+        { name: "name", label: "Name (optional)", value: site.name },
+        { name: "cells", label: "Cells as PCI/EARFCN (optional)", value: site.cells.map((c) => `${c.pci}/${c.arfcn}`).join(", "), placeholder: "210/1300, 311/6300" }
+      ],
+      confirmLabel: "Save"
+    });
+    if (!answer) return;
+    const enodeb = /^\d+$/.test(answer.enodeb) ? Number(answer.enodeb) : 0;
+    if (enodeb < 1 || enodeb > 1048575) throw new Error("The eNodeB must be a number between 1 and 1048575");
+    const cells = parseCellList(answer.cells);
+    if (!cells) throw new Error("Write the cells as PCI/EARFCN, e.g. 210/1300, 311/6300");
+    if (site.enodeb && site.enodeb !== enodeb) removeSite(site.enodeb);
+    saveSite({ enodeb, name: answer.name, cells });
+  }
+  var lockButton = (c) => c.connected ? "★" : button(c.sameCarrier ? "Lock" : "⚠ Lock", () => forceCell(c));
+  var signal = (c) => h("b", { class: rsrpLevel(c.rsrp) }, c.rsrp || "—");
+  function sitesSection() {
+    const list = h("div");
+    const others = h("div");
+    const progress = h("p", { class: "zte_note", role: "status", hidden: true });
+    let drawn2 = "";
+    function update(force = false) {
+      if (!el.open) return;
+      const sites2 = siteStatus();
+      const mine = new Set(sites2.map((s2) => s2.enodeb));
+      const learned2 = learnedCells();
+      const rest = receivedCells().map((c) => ({ ...c, id: identify(c, sites2, learned2) })).filter((c) => !mine.has(c.id?.enodeb));
+      const strip = (cells) => cells.map(({ time, ...c }) => c);
+      const key = JSON.stringify([sites2.map((s2) => ({ ...s2, received: strip(s2.received) })), strip(rest), Object.keys(learned2).length]);
+      if (!force && (key === drawn2 || list.matches(":hover") || others.matches(":hover"))) return;
+      drawn2 = key;
+      list.replaceChildren(...sites2.length ? sites2.map((s2) => {
+        const [label, cls] = STATUS[s2.status];
+        return h(
+          "div",
+          { class: "zte_cell" },
+          h("h4", {}, `eNodeB ${s2.enodeb}${s2.name ? ` · ${s2.name}` : ""} `, h("span", { class: cls }, label)),
+          s2.received.length ? table(["RSRP", "PCI", "EARFCN", "Match", ""], s2.received.map((c) => [signal(c), c.pci, c.arfcn, c.id.how, lockButton(c)])) : null,
+          buttons(
+            button("✏ Edit", async () => {
+              await editSite(s2);
+              update(true);
+            }),
+            button("🗑 Remove", () => {
+              removeSite(s2.enodeb);
+              update(true);
+            }, "danger")
+          )
+        );
+      }) : [note("Add the eNodeB IDs of the sites around you (from public cell maps) to see which ones you receive.")]);
+      others.replaceChildren(
+        h("h4", {}, "Other received cells"),
+        rest.length ? table(["RSRP", "PCI", "EARFCN", "Operator", "eNodeB", ""], rest.map((c) => [
+          signal(c),
+          c.pci,
+          c.arfcn,
+          c.sameCarrier ? "yours" : "unknown",
+          c.id ? `${c.id.enodeb}${c.id.how === "probable" ? " ?" : ""}` : "—",
+          lockButton(c)
+        ])) : note("None."),
+        note(`${Object.keys(learned2).length} cells learned so far. "?" means probable. Operator is "yours" when the router has already used that frequency.`)
+      );
+    }
+    const el = section("Known sites (eNodeB)", [
+      list,
+      others,
+      progress,
+      buttons(
+        button("➕ Add eNodeB…", async () => {
+          await editSite();
+          update(true);
+        }),
+        button("Forget learned cells", async () => {
+          if (await confirmAction("Forget the learned cells?", "Your eNodeB list is kept.", "Forget")) {
+            forgetLearned();
+            update(true);
+          }
+        }, "danger"),
+        button("🧭 Explore other bands", async () => {
+          try {
+            const result = await explore((text2) => {
+              progress.hidden = false;
+              progress.textContent = text2;
+            });
+            if (!result) return;
+            const ids = [...new Set(result.found.map((c) => c.enodeb))];
+            toast(`Exploration ${result.cancelled ? "stopped" : "finished"}: ${result.found.length} cells identified (eNodeB ${ids.join(", ") || "none"}). Bands restored.`, "ok");
+          } finally {
+            progress.hidden = true;
+            update(true);
+          }
+        }),
+        h("button", { type: "button", class: "zte_btn", onclick: cancelExplore }, "⏹ Stop exploring")
+      )
+    ], { onOpen: () => update(true) });
+    return { el, update };
+  }
+
+  // src/ui/chart.js
+  var NS = "http://www.w3.org/2000/svg";
+  var s = (tag, attrs = {}, text2) => {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    if (text2 !== void 0) el.textContent = text2;
+    return el;
+  };
+  var W = 400;
+  var H = 110;
+  var PAD = { l: 34, r: 8, t: 6, b: 16 };
+  function createChart({ title, unit, step, series }) {
+    const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": title });
+    const tip = h("div", { class: "zte_tip", hidden: true });
+    const key = (c) => h("span", { class: "zte_key", style: `background:var(${c})` });
+    const node = h(
+      "div",
+      { class: "zte_chart" },
+      h("h4", {}, `${title} (${unit})`),
+      h("div", { class: "zte_legend" }, series.map((x2) => h("span", {}, key(x2.color), x2.label))),
+      svg,
+      tip
+    );
+    let data = [];
+    let hover = null;
+    const x = (i) => PAD.l + (data.length > 1 ? i / (data.length - 1) : 1) * (W - PAD.l - PAD.r);
+    function render() {
+      svg.replaceChildren();
+      const values = data.flatMap((d) => series.map((q) => d[q.key])).filter((v) => v !== null);
+      if (!values.length) {
+        svg.append(s("text", { x: W / 2, y: H / 2, "text-anchor": "middle" }, "No data yet"));
+        tip.hidden = true;
         return;
       }
-      run_after_hash();
-    }
-
-    function run_after_hash() {
-      ensure_jquery(function () {
-        ajax_get(
-          { cmd: "wa_inner_version" },
-          function (a) {
-            if (a && a.wa_inner_version) {
-              S.is_mc888 = a.wa_inner_version.indexOf("MC888") > -1;
-              S.is_mc889 = a.wa_inner_version.indexOf("MC889") > -1;
-            }
-            auto_login_then_start();
-          },
-          function () {
-            auto_login_then_start();
-          },
+      const min = Math.floor((Math.min(...values) - 1) / step) * step;
+      const max = Math.ceil((Math.max(...values) + 1) / step) * step;
+      const y = (v) => PAD.t + (max - v) / (max - min) * (H - PAD.t - PAD.b);
+      for (const v of [min, (min + max) / 2, max]) {
+        svg.append(
+          s("line", { class: "grid", x1: PAD.l, x2: W - PAD.r, y1: y(v), y2: y(v) }),
+          s("text", { x: PAD.l - 4, y: y(v) + 3, "text-anchor": "end" }, Math.round(v))
         );
-      }); // ensure_jquery
-    } // run_after_hash
+      }
+      const ago = Math.round((data[data.length - 1].time - data[0].time) / 1e3);
+      svg.append(
+        s("text", { x: PAD.l, y: H - 3 }, ago >= 60 ? `${Math.round(ago / 60)} min ago` : `${ago} s ago`),
+        s("text", { x: W - PAD.r, y: H - 3, "text-anchor": "end" }, "now")
+      );
+      for (const q of series) {
+        let path = "";
+        let pen = "M";
+        data.forEach((d, i2) => {
+          if (d[q.key] === null) {
+            pen = "M";
+            return;
+          }
+          path += `${pen}${x(i2).toFixed(1)} ${y(d[q.key]).toFixed(1)}`;
+          pen = "L";
+        });
+        svg.append(s("path", { d: path, style: `stroke:var(${q.color})` }));
+      }
+      const i = hover === null ? data.length - 1 : Math.min(hover, data.length - 1);
+      if (hover !== null) svg.append(s("line", { class: "cross", x1: x(i), x2: x(i), y1: PAD.t, y2: H - PAD.b }));
+      for (const q of series) {
+        if (data[i][q.key] !== null) svg.append(s("circle", { cx: x(i), cy: y(data[i][q.key]), r: 4, style: `fill:var(${q.color})` }));
+      }
+      tip.hidden = hover === null;
+      if (hover !== null) {
+        tip.replaceChildren(
+          h("div", {}, new Date(data[i].time).toLocaleTimeString()),
+          ...series.map((q) => h("div", {}, key(q.color), h("b", {}, data[i][q.key] === null ? "—" : `${data[i][q.key]} ${unit}`), q.label))
+        );
+        const left = x(i) / W * 100;
+        tip.style.left = left < 50 ? `calc(${left}% + 10px)` : "auto";
+        tip.style.right = left < 50 ? "auto" : `calc(${100 - left}% + 10px)`;
+      }
+    }
+    svg.addEventListener("pointermove", (e) => {
+      if (!data.length) return;
+      const box = svg.getBoundingClientRect();
+      const ratio = ((e.clientX - box.left) / box.width * W - PAD.l) / (W - PAD.l - PAD.r);
+      hover = Math.round(Math.min(1, Math.max(0, ratio)) * (data.length - 1));
+      render();
+    });
+    svg.addEventListener("pointerleave", () => {
+      hover = null;
+      render();
+    });
+    return { node, update(rows) {
+      data = rows;
+      render();
+    } };
+  }
 
-    try_init();
-  } // bootstrap
+  // src/ui/styles.css
+  var styles_default = '#zte_panel, .zte_dialog, #zte_toasts {\n  --bg: #f7f8fa; --card: #ffffff; --ink: #191919; --muted: #666666; --line: #e3e5e8;\n  --accent: #1b64be; --accent-ink: #ffffff; --hover: #eaf2fc;\n  --good: #00701a; --warn: #a35200; --bad: #c22f30;\n  --s1: #257de0; --s2: #f47230;\n  color-scheme: light;\n  font: 12px/1.4 "Segoe UI", system-ui, sans-serif; color: var(--ink);\n}\n:root.zte_dark :is(#zte_panel, .zte_dialog, #zte_toasts) {\n  --bg: #121212; --card: #191919; --ink: #efefef; --muted: #9c9c9c; --line: #333333;\n  --accent: #6aabf1; --accent-ink: #0b1a2b; --hover: #22303f;\n  --good: #4fd062; --warn: #fbb315; --bad: #f58a8b;\n  --s1: #338ced; --s2: #e76624;\n  color-scheme: dark;\n}\n#zte_panel { position: fixed; top: 12px; left: 12px; z-index: 2147483000; width: 440px; max-width: calc(100vw - 24px);\n  max-height: 94vh; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--line);\n  border-radius: 12px; box-shadow: 0 8px 32px rgba(0,0,0,.2); text-align: left; }\n:is(#zte_panel, .zte_dialog) * { box-sizing: border-box; }\n#zte_panel [hidden] { display: none !important; }\n#zte_header { display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: #1757ac; color: #fff;\n  border-radius: 11px 11px 0 0; cursor: move; user-select: none; touch-action: none; }\n#zte_panel.min #zte_header { border-radius: 11px; }\n#zte_panel.min > :not(#zte_header) { display: none; }\n#zte_header h2 { flex: 1; margin: 0; font-size: 13px; font-weight: 700; color: #fff; }\n#zte_dot { width: 10px; height: 10px; border-radius: 50%; background: #9c9c9c; }\n#zte_dot.ok { background: #4fd062; } #zte_dot.warn { background: #fbb315; } #zte_dot.error { background: #ff6b6b; }\n.zte_icon { padding: 3px 8px; border: 1px solid rgba(255,255,255,.35); border-radius: 5px; background: rgba(255,255,255,.14);\n  color: #fff; font: inherit; cursor: pointer; }\n.zte_icon:hover { background: rgba(255,255,255,.3); }\n#zte_body { flex: 1; overflow-y: auto; padding: 10px; scrollbar-width: thin; }\n#zte_footer { padding: 5px; text-align: center; font-size: 10px; color: var(--muted); }\n.zte_sec { margin: 0 0 8px; padding: 0 10px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }\n.zte_sec > summary { display: list-item; padding: 8px 0; font-size: 11px; font-weight: 700; color: var(--accent); cursor: pointer; }\n.zte_sec[open] { padding-bottom: 9px; }\n#zte_panel h4 { margin: 8px 0 3px; font-size: 11px; font-weight: 700; color: var(--ink); }\n.zte_note { margin: 0 0 6px; font-size: 11px; color: var(--muted); }\n.zte_row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px solid var(--line); font-size: 11px; }\n.zte_row > :first-child { flex-shrink: 0; color: var(--muted); }\n.zte_row > :last-child { font-weight: 600; text-align: right; word-break: break-word; }\n#zte_panel .good { color: var(--good); } #zte_panel .warn { color: var(--warn); } #zte_panel .bad { color: var(--bad); }\n.zte_cell { margin-bottom: 6px; padding: 6px 9px; background: var(--bg); border-left: 3px solid var(--s1); border-radius: 6px; }\n.zte_cell.nr { border-left-color: var(--s2); }\n#zte_panel .zte_cell h4 { margin: 0 0 3px; }\n.zte_grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }\n.zte_btns { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 6px; }\n.zte_btn { padding: 6px 8px; background: var(--card); border: 1px solid var(--line); border-radius: 6px; color: var(--ink);\n  font: inherit; font-size: 11px; text-align: center; text-decoration: none; cursor: pointer; }\n.zte_btn:hover { background: var(--hover); border-color: var(--accent); color: var(--ink); text-decoration: none; }\n.zte_btn:disabled { opacity: .5; cursor: progress; }\n.zte_btn.danger { color: var(--bad); } .zte_btn.full { grid-column: 1 / -1; }\n.zte_btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }\n.zte_btn.primary.danger { background: #c22f30; border-color: #c22f30; color: #fff; }\n.zte_btn.coffee, .zte_btn.coffee:hover { background: #ffdd00; border-color: #e0c200; color: #1a1a1a; font-weight: 600; }\n.zte_btn.coffee:hover { background: #ffe74d; }\n.zte_chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }\n.zte_chip { padding: 3px 9px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; color: var(--ink);\n  font: inherit; font-size: 11px; cursor: pointer; }\n.zte_chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }\n#zte_panel :focus-visible, .zte_dialog :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }\n#zte_panel table { width: 100%; border-collapse: collapse; font-size: 11px; }\n#zte_panel :is(th, td) { padding: 3px 5px; border-bottom: 1px solid var(--line); text-align: left; }\n#zte_panel th { font-weight: 600; color: var(--muted); }\n.zte_scroll { max-height: 240px; overflow: auto; }\n.zte_sms { padding: 6px 0; border-bottom: 1px solid var(--line); }\n.zte_sms p { margin: 2px 0 0; white-space: pre-wrap; word-break: break-word; }\n.zte_sms small { color: var(--muted); }\n.zte_chart { position: relative; margin-bottom: 8px; }\n.zte_chart svg { display: block; width: 100%; height: 110px; }\n.zte_chart text { fill: var(--muted); font-size: 10px; }\n.zte_chart .grid { stroke: var(--line); } .zte_chart .cross { stroke: var(--muted); }\n.zte_chart path { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }\n.zte_chart circle { stroke: var(--card); stroke-width: 2; }\n.zte_legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); }\n.zte_key { display: inline-block; width: 12px; height: 2px; margin-right: 5px; vertical-align: middle; }\n.zte_tip { position: absolute; top: 18px; padding: 5px 8px; background: var(--card); border: 1px solid var(--line); border-radius: 6px;\n  font-size: 11px; pointer-events: none; box-shadow: 0 2px 8px rgba(0,0,0,.15); white-space: nowrap; }\n.zte_tip b { margin-right: 5px; }\n#zte_toasts { position: fixed; top: 18px; right: 18px; z-index: 2147483647; display: flex; flex-direction: column; gap: 8px; max-width: 360px; }\n.zte_toast { padding: 11px 16px; border-radius: 8px; background: #1757ac; color: #fff; font-size: 13px; box-shadow: 0 4px 15px rgba(0,0,0,.25); word-break: break-word; }\n.zte_toast.ok { background: #00701a; } .zte_toast.warn { background: #9a4d00; } .zte_toast.error { background: #b32425; }\n.zte_dialog { width: 380px; max-width: 92vw; padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }\n.zte_dialog::backdrop { background: rgba(0,0,0,.45); }\n.zte_dialog h3 { margin: 0 0 8px; font-size: 15px; font-weight: 700; color: var(--ink); }\n.zte_dialog p { margin: 0 0 10px; }\n.zte_dialog label { display: block; margin-bottom: 8px; font-weight: 400; }\n.zte_dialog input { display: block; width: 100%; margin-top: 3px; padding: 7px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); font: inherit; }\n.zte_dialog_btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }\n\n/* Router page: reveal what the firmware hides with .hide (popups excluded). */\n.zte_show_hidden .hide:not(.promptDiv, [style*="display: none"]) { display: revert !important; outline: 1px dashed #9c9c9c; }\n.zte_show_hidden #ipv4_section .row { display: block !important; }\n';
 
-  // ─────────────────────────────────────────────
-  //  GO
-  // ─────────────────────────────────────────────
-  console.log("[ZTE] Script v" + CFG.version + " loaded");
-  bootstrap();
+  // src/ui/panel.js
+  var row = (label, id) => h("div", { class: "zte_row", id: `${id}_row` }, h("span", {}, label), h("span", { id }, "—"));
+  function bandPicker({ prefix, common, max, lock, unlock, extra: control }) {
+    const chosen = /* @__PURE__ */ new Set();
+    const chips = h("div", { class: "zte_chips" }, common.map((b) => h("button", { type: "button", class: "zte_chip", "aria-pressed": "false", onclick: (e) => {
+      if (!chosen.delete(b)) chosen.add(b);
+      e.currentTarget.setAttribute("aria-pressed", String(chosen.has(b)));
+    } }, prefix + b)));
+    const other = h("input", { type: "text", placeholder: "others, e.g. 5+26", style: "width:120px", "aria-label": "Other bands" });
+    chips.append(other, ...control ? [control] : []);
+    return [chips, buttons(
+      button("🔒 Lock selected bands", async () => {
+        const extra = other.value.trim() ? parseBandList(other.value, max) : [];
+        if (!extra) throw new Error(`Invalid band list: use numbers up to ${max}, e.g. 1+3+7`);
+        const list = [.../* @__PURE__ */ new Set([...chosen, ...extra])].sort((a, b) => a - b);
+        if (!list.length) throw new Error("Select at least one band");
+        await lock(list);
+      }),
+      button("🔓 Unlock", unlock, "danger")
+    )];
+  }
+  function scanSection() {
+    const status = h("p", { class: "zte_note" }, "Collects the cells seen by the router for 18 seconds. The router does not report the eNodeB of neighbours.");
+    const out = h("div");
+    const draw = (cells) => out.replaceChildren(table(["RSRP", "PCI", "EARFCN", "RSRQ", ""], cells.map((c) => [
+      h("b", { class: rsrpLevel(c.rsrp) }, c.rsrp || "—"),
+      c.pci,
+      c.arfcn,
+      c.rsrq,
+      c.connected ? `★ eNodeB ${c.enodeb ?? "?"}` : button(c.sameCarrier ? "Force" : "⚠ Force", () => forceCell(c))
+    ])));
+    return [status, buttons(
+      button("🔍 Start scan", async () => {
+        const cells = await scan((list, pct) => {
+          status.textContent = `Scanning… ${pct}%`;
+          draw(list);
+        });
+        if (cells) status.textContent = `Scan finished: ${cells.length} cells`;
+      }),
+      h("button", { type: "button", class: "zte_btn", onclick: () => isScanning() && stopScan() }, "⏹ Stop")
+    ), out];
+  }
+  function historySection() {
+    const series = (kind) => [
+      { key: `lte${kind}`, label: "LTE", color: "--s1" },
+      { key: `nr${kind}`, label: "5G", color: "--s2" }
+    ];
+    const charts = [
+      createChart({ title: "RSRP", unit: "dBm", step: 10, series: series("Rsrp") }),
+      createChart({ title: "SINR", unit: "dB", step: 10, series: series("Sinr") })
+    ];
+    const el = section("Signal history", [
+      charts.map((c) => c.node),
+      buttons(button("⬇ Export CSV", () => {
+        if (!samples.length) throw new Error("No samples yet");
+        downloadText(`zte-signal-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace(/:/g, "")}.csv`, toCsv(), "text/csv");
+      }), button("Clear", () => {
+        samples.length = 0;
+        charts.forEach((c) => c.update([]));
+      }))
+    ]);
+    return { el, update: () => el.open && charts.forEach((c) => c.update(samples)) };
+  }
+  function loadable(title, load) {
+    const out = h("div", {}, note("Press Refresh to load."));
+    const refresh = button("↻ Refresh", async () => {
+      out.replaceChildren(...[await load(() => refresh.click())].flat());
+    }, "full");
+    return section(title, [out, buttons(refresh)], { open: false, onOpen: () => refresh.click() });
+  }
+  var smsSection = () => loadable("SMS inbox", async (reload) => {
+    const list = await listSms();
+    if (!list.length) return note("No messages.");
+    return h("div", { class: "zte_scroll" }, list.map((m) => h(
+      "div",
+      { class: "zte_sms" },
+      h("b", {}, `${m.unread ? "● " : ""}${m.from}`),
+      " ",
+      h("small", {}, m.date),
+      h("p", {}, m.text),
+      m.unread && button("Mark as read", async () => {
+        await markSmsRead(m.id);
+        reload();
+      })
+    )));
+  });
+  var clientsSection = () => loadable("Connected devices", async () => {
+    const list = await listClients();
+    return list.length ? table(["Name", "IP", "MAC", "Link"], list.map((c) => [c.name || "—", c.ip, c.mac, c.link])) : note("No devices reported.");
+  });
+  function dnsSection() {
+    const refresh = async () => {
+      const d = await describeDns();
+      setText("dns_profile", d.profile);
+      setText("dns_v4", d.v4);
+      setText("dns_v6", d.v6);
+    };
+    const action = (label, fn, cls) => button(label, async () => {
+      try {
+        await fn();
+      } finally {
+        await refresh().catch(() => {
+        });
+      }
+    }, cls);
+    return section("DNS & APN", [
+      row("APN profile", "dns_profile"),
+      row("IPv4 DNS", "dns_v4"),
+      row("IPv6 DNS", "dns_v6"),
+      buttons(
+        Object.entries(DNS_PRESETS).map(([name, dns]) => action(name, () => setDns(name, dns))),
+        action("✏ Custom…", customDns),
+        action("↩ Previous DNS", automaticDns),
+        button("⚙ Open APN page", openApn, "full")
+      ),
+      note("Devices or browsers with their own DNS settings ignore this one.")
+    ], { open: false, onOpen: () => refresh().catch((err) => toast(err.message, "error")) });
+  }
+  function backupButtons() {
+    const file = h("input", { type: "file", accept: "application/json,.json", hidden: true, onchange: async () => {
+      const [chosen] = file.files;
+      file.value = "";
+      if (!chosen) return;
+      try {
+        const data = parseBackup(await chosen.text());
+        if (!await confirmAction("Import this backup?", `${data.sites.length} eNodeB and ${Object.keys(data.learned).length} learned cells are merged with the current ones. The page reloads.`, "Import")) return;
+        restoreBackup(data);
+        location.reload();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    } });
+    return [
+      h("h4", {}, "Backup"),
+      note("eNodeB list, learned cells and preferences. No password, but it reveals your area: keep it private."),
+      buttons(
+        button("⬇ Export backup", () => downloadText(`zte-panel-backup-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.json`, createBackup(), "application/json")),
+        button("⬆ Import backup…", () => file.click())
+      ),
+      file
+    ];
+  }
+  function advanced() {
+    const label = () => `👁 Hidden elements: ${hiddenShown() ? "ON" : "OFF"}`;
+    const saved = () => hasSavedPassword() ? "🔑 Forget password" : "🔑 Auto login…";
+    return [
+      buttons(
+        button("Bridge ON", () => setBridge(true)),
+        button("Bridge OFF", () => setBridge(false)),
+        button("ARP proxy ON", () => setArpProxy(true)),
+        button("ARP proxy OFF", () => setArpProxy(false)),
+        button(label(), (el) => {
+          applyHidden(!hiddenShown());
+          el.textContent = label();
+        }),
+        button(saved(), async (el) => {
+          if (hasSavedPassword()) {
+            forgetPassword();
+            toast("Saved password removed", "ok");
+          } else if (await savePassword()) toast("Automatic login enabled", "ok");
+          el.textContent = saved();
+        }),
+        button("🛠 Developer login", async () => {
+          await ensureDeveloper();
+          toast("Developer session ready", "ok");
+        }),
+        button("📋 Copy signal report", async () => {
+          if (!await copyText(signalReport())) throw new Error("Copy blocked by the browser");
+          toast("Report copied", "ok");
+        }),
+        button("🔄 Reboot router", reboot, "danger full")
+      ),
+      backupButtons(),
+      h("h4", {}, "Hidden router pages"),
+      h("div", { class: "zte_btns" }, HIDDEN_PAGES.map(([hash, name]) => h("a", { class: "zte_btn", href: `#${hash}` }, name)))
+    ];
+  }
+  var setDark = (on) => {
+    storage.set("dark", on);
+    document.documentElement.classList.toggle("zte_dark", on);
+  };
+  function makeDraggable(panel, header) {
+    const place = (left, top) => {
+      panel.style.left = `${Math.max(0, Math.min(left, innerWidth - 80))}px`;
+      panel.style.top = `${Math.max(0, Math.min(top, innerHeight - 40))}px`;
+    };
+    const saved = storage.get("position");
+    if (saved) place(saved.left, saved.top);
+    addEventListener("resize", () => place(panel.offsetLeft, panel.offsetTop));
+    header.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      const dx = e.clientX - panel.offsetLeft;
+      const dy = e.clientY - panel.offsetTop;
+      const move = (ev) => place(ev.clientX - dx, ev.clientY - dy);
+      header.setPointerCapture(e.pointerId);
+      header.addEventListener("pointermove", move);
+      header.addEventListener("lostpointercapture", () => {
+        header.removeEventListener("pointermove", move);
+        storage.set("position", { left: panel.offsetLeft, top: panel.offsetTop });
+      }, { once: true });
+    });
+  }
+  function createPanel() {
+    const nrKinds = h(
+      "select",
+      { "aria-label": "Apply to" },
+      ["SA+NSA", "NSA", "SA"].map((k) => h("option", { value: k }, k))
+    );
+    document.head.append(h("style", {}, styles_default));
+    setDark(storage.get("dark", matchMedia("(prefers-color-scheme: dark)").matches));
+    const history = historySection();
+    const sites2 = sitesSection();
+    const mode = (label, value2, cls) => button(label, () => setNetworkMode(value2), cls);
+    const panel = h("div", { id: "panel" });
+    const minimize = h("button", { type: "button", class: "zte_icon", title: "Minimize", onclick: () => setMin(!panel.classList.contains("min")) });
+    const setMin = (min) => {
+      panel.classList.toggle("min", min);
+      minimize.textContent = min ? "+" : "−";
+      storage.set("min", min);
+    };
+    const icon = (text2, title, fn) => h("button", { type: "button", class: "zte_icon", title, "aria-label": title, onclick: fn }, text2);
+    const header = h(
+      "div",
+      { id: "header" },
+      h("span", { id: "dot" }),
+      h("h2", {}, "ZTE Advanced Router Panel"),
+      icon("⚡", "Test connection", () => testConnection().catch(() => toast("Router unreachable", "error"))),
+      icon("◐", "Light / dark", () => setDark(!document.documentElement.classList.contains("zte_dark"))),
+      minimize
+    );
+    const body = h(
+      "div",
+      { id: "body" },
+      section("Network", [
+        row("Provider", "provider"),
+        row("MCC-MNC", "plmn"),
+        row("Type", "type"),
+        row("Bands", "bands"),
+        row("LTE CA", "lte_ca"),
+        row("5G CA", "nr_ca"),
+        row("eNodeB / sector", "enodeb"),
+        row("Cell ID", "cell_id"),
+        row("5G Cell ID", "nr_cell_id"),
+        row("WAN IP", "wan_ip"),
+        row("TX power", "tx_power"),
+        row("Temperature", "temps"),
+        row("Session", "session"),
+        row("Next IP change", "ip_cycle"),
+        row("LTE cell lock", "lte_cell_lock"),
+        row("5G cell lock", "nr_cell_lock")
+      ]),
+      section("Signal", h("div", { id: "cells" })),
+      history.el,
+      sites2.el,
+      section("Neighbour cells", h("div", { id: "neighbors" }), { open: false }),
+      section("Cell scan & force connect", scanSection(), { open: false }),
+      section("Network mode", buttons(
+        mode("Auto (5G/4G)", "WL_AND_5G"),
+        mode("5G NSA", "LTE_AND_5G"),
+        mode("5G SA", "Only_5G"),
+        mode("5G + LTE", "4G_AND_5G"),
+        mode("LTE only", "Only_LTE"),
+        mode("3G only", "Only_WCDMA"),
+        mode("✏ Custom…", null, "full")
+      )),
+      section("LTE bands", [row("Lock", "lte_band_lock"), bandPicker({
+        prefix: "B",
+        common: COMMON_LTE_BANDS,
+        max: 48,
+        lock: lockLteBands,
+        unlock: () => unlockBands({ lte: true })
+      })]),
+      section("5G bands", [
+        row("SA lock", "nr_sa_band_lock"),
+        row("NSA lock", "nr_nsa_band_lock"),
+        bandPicker({
+          prefix: "n",
+          common: COMMON_NR_BANDS,
+          max: 261,
+          extra: nrKinds,
+          lock: (list) => lockNrBands(list, nrKinds.value.split("+")),
+          unlock: () => unlockBands({ nr: nrKinds.value.split("+") })
+        }),
+        buttons(
+          button("↩ Restore previous 5G lock", restoreNrBands, "full"),
+          button("🔓 Unlock all bands (LTE + 5G)", () => unlockBands({ lte: true, nr: ["SA", "NSA"] }), "danger full")
+        )
+      ]),
+      section("Cell lock", buttons(
+        button("🔒 LTE lock…", lockLteCell),
+        button("🔓 LTE unlock", unlockLteCell, "danger"),
+        button("🔒 5G lock…", lockNrCell),
+        button("🔓 5G unlock", unlockNrCell, "danger"),
+        button("🔀 Reconnect WAN (no reboot)", reconnectWan, "full")
+      )),
+      section("Traffic", [
+        row("⬆ Upload", "tx_speed"),
+        row("⬇ Download", "rx_speed"),
+        row("Session sent", "sess_tx"),
+        row("Session received", "sess_rx"),
+        row("Session total", "sess_total"),
+        row("Month sent", "month_tx"),
+        row("Month received", "month_rx"),
+        row("Month total", "month_total"),
+        row("Month connected", "month_time"),
+        buttons(button("↺ Reset counters", resetTraffic, "danger full"))
+      ]),
+      smsSection(),
+      clientsSection(),
+      dnsSection(),
+      section("Device info", [
+        row("SIM", "sim"),
+        row("PIN status", "pin"),
+        row("IMSI", "imsi"),
+        row("Number", "msisdn"),
+        row("IMEI", "imei"),
+        row("Firmware", "firmware"),
+        row("Hardware", "hardware"),
+        row("Web UI", "web"),
+        row("MAC", "mac"),
+        row("LAN IP", "lan_ip"),
+        row("WAN IPv6", "wan_ipv6"),
+        row("WAN mode", "wan_mode"),
+        row("PDP type", "pdp"),
+        row("LAN domain", "domain"),
+        row("GPS", "gps")
+      ], { open: false }),
+      section("Advanced", advanced()),
+      CFG.bmac && h("div", { class: "zte_btns" }, h("a", {
+        class: "zte_btn coffee full",
+        href: "https://buymeacoffee.com/cerix",
+        target: "_blank",
+        rel: "noopener noreferrer"
+      }, "☕ Buy me a coffee"))
+    );
+    panel.append(header, body, h("div", { id: "footer" }, `v${CFG.version} · by Cerix · drag the header to move`));
+    document.body.append(panel);
+    setMin(storage.get("min", false));
+    makeDraggable(panel, header);
+    return { updateHistory: history.update, updateSites: sites2.update };
+  }
+  function setStatus(status, title) {
+    const dot = byId("dot");
+    if (dot) {
+      dot.className = status;
+      dot.title = title;
+    }
+  }
+
+  // src/lib/format.js
+  var num = (v) => Number.parseInt(v, 10) || 0;
+  function formatBytes(value2) {
+    const b = num(value2);
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 ** 2) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1024 ** 3) return `${(b / 1024 ** 2).toFixed(2)} MB`;
+    return `${(b / 1024 ** 3).toFixed(2)} GB`;
+  }
+  function formatSpeed(value2) {
+    const b = num(value2);
+    return `${(b * 8 / 1e6).toFixed(2)} Mbit/s (${formatBytes(b)}/s)`;
+  }
+  function formatDuration(value2) {
+    const s2 = Math.max(0, num(value2));
+    return [Math.floor(s2 / 3600), Math.floor(s2 % 3600 / 60), s2 % 60].map((n) => String(n).padStart(2, "0")).join(":");
+  }
+
+  // src/ui/update.js
+  var optional = (id, value2) => {
+    show(`${id}_row`, Boolean(value2));
+    setText(id, value2);
+  };
+  var selecting = (el) => {
+    const sel = getSelection();
+    return !sel.isCollapsed && el.contains(sel.anchorNode);
+  };
+  var drawn = /* @__PURE__ */ new Map();
+  function redraw(id, data, build) {
+    const el = byId(id);
+    const key = JSON.stringify(data);
+    if (!el || drawn.get(id) === key || selecting(el)) return;
+    drawn.set(id, key);
+    el.replaceChildren(...build());
+  }
+  var metric = (label, value2, level2) => h("div", { class: "zte_row" }, h("span", {}, label), h("span", { class: level2 && level2(value2) || "" }, String(value2 ?? "—")));
+  var antennas = (label, values, level2) => values.map((v, i) => v !== "" && metric(values.length > 1 ? `${label}${i + 1}` : label, v, level2));
+  function cellCard(cell, i, nr) {
+    return h(
+      "div",
+      { class: `zte_cell${nr ? " nr" : ""}` },
+      h("h4", {}, `${nr ? "5G" : "LTE"} ${i ? `SCell ${i}` : "PCell"}: ${cell.band}`),
+      h(
+        "div",
+        { class: "zte_grid" },
+        h("div", {}, antennas("RSRP", cell.rsrp, rsrpLevel), cell.rsrq && metric("RSRQ", cell.rsrq), cell.rssi && metric("RSSI", cell.rssi)),
+        h(
+          "div",
+          {},
+          antennas("SINR", cell.sinr, sinrLevel),
+          metric(nr ? "ARFCN" : "EARFCN", cell.arfcn || "—"),
+          metric("PCI", cell.pci ?? "—"),
+          cell.bandwidth && metric("BW", `${cell.bandwidth} MHz`)
+        )
+      )
+    );
+  }
+  function umtsCard(d) {
+    return h("div", { class: "zte_cell" }, h("h4", {}, `UMTS ${d.wan_active_band || ""}`), h(
+      "div",
+      { class: "zte_grid" },
+      h("div", {}, [1, 2, 3, 4].map((n) => d[`rscp_${n}`] && metric(`RSCP${n}`, d[`rscp_${n}`]))),
+      h("div", {}, [1, 2, 3, 4].map((n) => d[`ecio_${n}`] && metric(`EC/IO${n}`, d[`ecio_${n}`])))
+    ));
+  }
+  function caText(cells, idle = false) {
+    if (cells.length < 2) return "✕ not active";
+    return `${idle ? "○ idle" : "✓ active"}: ${cells.map((c) => c.band).join(" + ")}`;
+  }
+  function renderSignal(d) {
+    const flags = networkFlags(d.network_type);
+    const lte = parseLteCells(d);
+    const nr = parseNrCells(d);
+    const id = parseCellId(d.cell_id);
+    setText("provider", d.network_provider_fullname);
+    setText("plmn", d.rmcc && d.rmnc ? `${d.rmcc}-${d.rmnc}` : "");
+    setText("type", d.network_type);
+    setText("bands", describeBands([...lte, ...nr]) || d.wan_active_band);
+    optional("lte_ca", flags.lte && caText(lte, d.wan_lte_ca === "ca_deactivated"));
+    optional("nr_ca", flags.nr && caText(nr));
+    optional("enodeb", flags.lte && id && `${id.enodeb} / ${id.sector}`);
+    optional("cell_id", id && `${id.eci} (0x${d.cell_id})`);
+    optional("nr_cell_id", flags.nr && d.nr5g_cell_id);
+    optional("wan_ip", d.wan_ipaddr);
+    const tx = parseFloat(d.tx_power);
+    optional("tx_power", flags.lte && !flags.nsa && !Number.isNaN(tx) && `${d.tx_power} dBm (${(10 ** (tx / 10)).toFixed(2)} mW)`);
+    optional("temps", [["Ambient", d.pm_sensor_ambient], ["Modem", d.pm_sensor_mdm], ["5G", d.pm_sensor_5g], ["PA", d.pm_sensor_pa1], ["Wi-Fi", d.wifi_chip_temp]].filter(([, v]) => v && Number(v) > -40).map(([n, v]) => `${n} ${v}°C`).join(" · "));
+    optional("lte_cell_lock", isLteCellLocked(d) && `🔒 PCI ${d.lte_pci_lock}, EARFCN ${d.lte_earfcn_lock}`);
+    optional("nr_cell_lock", isNrCellLocked(d.nr5g_cell_lock) && `🔒 ${d.nr5g_cell_lock}`);
+    setText("lte_band_lock", isLteLocked(d.lte_band_lock) ? `🔒 ${decodeLteMask(d.lte_band_lock).map((b) => `B${b}`).join(" + ")}` : "Unlocked");
+    for (const kind of ["sa", "nsa"]) {
+      const lock = d[`nr5g_${kind}_band_lock`];
+      setText(`nr_${kind}_band_lock`, isNrLocked(lock) ? `🔒 ${decodeNrBands(lock).map((b) => `n${b}`).join(" + ")}` : "Unlocked");
+    }
+    redraw("cells", [lte, nr, flags.umts && d], () => {
+      const cards = [...lte.map((c, i) => cellCard(c, i, false)), ...nr.map((c, i) => cellCard(c, i, true))];
+      if (flags.umts) cards.push(umtsCard(d));
+      return cards.length ? cards : [h("p", { class: "zte_note" }, "No signal data.")];
+    });
+    const neighbors = flags.lte ? parseNeighbors(d.ngbr_cell_info) : [];
+    redraw("neighbors", neighbors, () => neighbors.length ? [h(
+      "table",
+      {},
+      h("tr", {}, ["RSRP", "PCI", "EARFCN", "RSRQ"].map((t) => h("th", {}, t))),
+      neighbors.map((c) => h("tr", {}, h("td", { class: rsrpLevel(c.rsrp) }, c.rsrp), h("td", {}, String(c.pci)), h("td", {}, String(c.arfcn)), h("td", {}, c.rsrq)))
+    )] : [h("p", { class: "zte_note" }, "None reported right now.")]);
+  }
+  function renderTraffic(t) {
+    const sum = (a, b) => (parseInt(a, 10) || 0) + (parseInt(b, 10) || 0);
+    setText("tx_speed", formatSpeed(t.realtime_tx_thrpt));
+    setText("rx_speed", formatSpeed(t.realtime_rx_thrpt));
+    setText("sess_tx", formatBytes(t.realtime_tx_bytes));
+    setText("sess_rx", formatBytes(t.realtime_rx_bytes));
+    setText("sess_total", formatBytes(sum(t.realtime_tx_bytes, t.realtime_rx_bytes)));
+    setText("month_tx", formatBytes(t.monthly_tx_bytes));
+    setText("month_rx", formatBytes(t.monthly_rx_bytes));
+    setText("month_total", formatBytes(sum(t.monthly_tx_bytes, t.monthly_rx_bytes)));
+    setText("month_time", formatDuration(t.monthly_time));
+    const secs = parseInt(t.realtime_time, 10) || 0;
+    setText("session", formatDuration(secs));
+    const cycle = CFG.ipCycleHours * 3600;
+    optional("ip_cycle", cycle > 0 && secs > 0 && `in ${formatDuration(cycle - secs % cycle)}`);
+  }
+  function renderDevice(d) {
+    setText("sim", d.modem_main_state);
+    setText("pin", d.pin_status);
+    setText("imsi", d.imsi || d.sim_imsi);
+    setText("msisdn", d.msisdn);
+    setText("imei", d.imei);
+    setText("firmware", d.wa_inner_version);
+    setText("hardware", d.hardware_version);
+    setText("web", d.web_version);
+    setText("mac", d.mac_address);
+    setText("lan_ip", d.lan_ipaddr);
+    setText("wan_ipv6", d.ipv6_wan_ipaddr);
+    setText("wan_mode", d.opms_wan_mode);
+    setText("pdp", d.pdp_type);
+    setText("domain", d.LocalDomain);
+    const gps = parseFloat(d.gps_lat) && parseFloat(d.gps_lon);
+    show("gps_row", Boolean(gps));
+    if (gps) {
+      const where = `${d.gps_lat}, ${d.gps_lon}`;
+      redraw("gps", where, () => [h("a", {
+        target: "_blank",
+        rel: "noopener noreferrer",
+        href: `https://www.google.com/maps?q=${encodeURIComponent(where)}`
+      }, where)]);
+    }
+  }
+
+  // src/main.js
+  async function leaveLoginPage() {
+    const onLogin = () => ["", "#", "#login"].includes(location.hash) || document.querySelector("#container #frmLogin");
+    for (let i = 0, away = 0; i < 40 && away < 3; i++) {
+      if (onLogin()) {
+        away = 0;
+        if (location.hash === "#home") location.hash = "#login";
+        location.hash = "#home";
+      } else away++;
+      await sleep(300);
+    }
+  }
+  async function autoLogin() {
+    await login();
+    await leaveLoginPage();
+  }
+  async function waitForLogin() {
+    let tried = false;
+    for (; ; ) {
+      try {
+        if (await isLoggedIn()) return;
+        if (hasSavedPassword() && !tried) {
+          tried = true;
+          await autoLogin();
+          continue;
+        }
+      } catch (err) {
+        if (tried) toast(err.message, "error");
+      }
+      await sleep(CFG.loginCheckInterval);
+    }
+  }
+  async function start() {
+    migrateLegacyCookie();
+    enableApnDns();
+    await waitForLogin();
+    applyHidden();
+    const panel = createPanel();
+    state.loggedIn = true;
+    poll(async () => {
+      try {
+        const d = await get(SIGNAL_FIELDS.join(","));
+        state.loggedIn = (d.loginfo || "").toLowerCase() === "ok";
+        if (!state.loggedIn) {
+          setStatus("warn", "Session expired: log in again");
+          return;
+        }
+        state.signal = d;
+        observe(d);
+        renderSignal(d);
+        panel.updateSites();
+        record(d);
+        panel.updateHistory();
+        setStatus("ok", `Updated ${(/* @__PURE__ */ new Date()).toLocaleTimeString()}`);
+      } catch (err) {
+        setStatus("error", `Router unreachable: ${err.message}`);
+      }
+    }, CFG.signalInterval);
+    poll(async () => {
+      if (!state.loggedIn) return;
+      state.traffic = await get(TRAFFIC_FIELDS.join(","));
+      renderTraffic(state.traffic);
+    }, CFG.trafficInterval);
+    poll(async () => {
+      if (!state.loggedIn) return;
+      state.device = await get(DEVICE_FIELDS.join(","));
+      renderDevice(state.device);
+    }, CFG.deviceInterval);
+    poll(() => state.loggedIn && fetch(`/tmpl/network/apn_setting.html?v=${Date.now()}`), CFG.keepAliveInterval);
+    recoverInterrupted().catch((err) => toast(err.message, "error"));
+    console.log(`[ZTE] panel ${CFG.version} active`);
+  }
+  start();
 })();
-

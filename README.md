@@ -1,31 +1,51 @@
 # ZTE Advanced Router Panel
 
 **Userscript for ZTE MC888 / MC889**  
-Version 2026-v5.14 — by [Cerix](https://buymeacoffee.com/cerix)
+Version 2026-v6.2.2 — by [Cerix](https://github.com/Cerix)
 
-A floating control panel injected directly into the router's web UI that exposes signal data, band locking, cell locking, traffic statistics and device info that the stock firmware deliberately hides or makes hard to reach.
+A floating control panel injected directly into the router's web UI that exposes signal data, band locking, cell locking, traffic statistics and device info that the stock firmware hides or makes hard to reach.
 
-![screenshot](/img/screen1.png "screenshot 1")
-![screenshot](/img/screen2.png "screenshot 2")
+<p>
+  <img src="img/screen1.png" width="48%" alt="Panel, light theme: network, signal, history and known sites">
+  <img src="img/screen2.png" width="48%" alt="Panel, dark theme: bands, cell lock, traffic and DNS">
+</p>
+
+*Screenshots use made-up data.*
+
+---
+
+## What's new in 6.x
+
+- Rewritten as separate modules and built into a single userscript
+- Search for the eNodeBs near you, with automatic learning of their cells
+- Signal history charts with CSV export
+- One-click DNS with separate IPv4 and IPv6 servers, and automatic rollback
+- 5G band locks per mode (SA / NSA) that can be undone
+- SMS inbox, connected devices, backup, dark theme
+- Many fixes, including wrong eNodeB and PCI values and manual DNS being saved as automatic
+
 ---
 
 ## Features
 
 | Section | What it does |
 |---|---|
-| **Network** | Provider, network type, active bands, LTE CA status, NR CA status, eNodeB ID, Cell ID, WAN IP, TX Power, temperature |
-| **LTE Signal** | Per-component-carrier cards: RSRP ×4, RSRQ, RSSI, SINR ×4, EARFCN, PCI, bandwidth |
-| **5G Signal (NR)** | PCell + SCell cards with active band header — lets you see NR carrier aggregation at a glance |
-| **BTS Scan & Force Connect** | Scans neighbor cells for 18 s, shows RSRP / eNodeB / PCI / EARFCN, lets you hard-lock to any cell with one click |
-| **Network Mode** | One-click buttons: Auto, 5G SA, 5G NSA, 5G+LTE, LTE Only, 3G Only + custom |
-| **LTE Bands** | Quick-lock to B1/B3/B7/B8/B20/B28 or any combination, with live lock status and one-click unlock |
-| **5G Bands (NR)** | Quick-lock to N1/N3/N7/N28/N38/N75/N78 or any combination, with live lock status and one-click unlock |
-| **Band Lock — Global Reset** | Removes all LTE + NR band restrictions in a single click |
-| **Manual Cell Lock** | Lock/unlock LTE cell (PCI + EARFCN) and 5G cell (PCI + ARFCN + Band + SCS) |
-| **Traffic Statistics** | Real-time upload/download speed, session duration/sent/received, monthly totals + reset button |
-| **Device Info** | SIM state, PIN status, IMSI, IMEI, firmware/HW/Web versions, LAN IP, WAN IPv6, WAN mode, PDP type, GPS with Google Maps link |
-| **APN + DNS** | Opens the APN settings page and automatically reveals the hidden DNS fields |
-| **Advanced** | Bridge mode, ARP proxy, show hidden menus, auto-login, copy signal report, reboot |
+| **Network** | Provider, network type, active bands, LTE / 5G carrier aggregation, eNodeB and sector, WAN IP, TX power, temperatures, active cell locks |
+| **Signal** | One card per LTE and 5G carrier: RSRP, RSRQ, RSSI, SINR, (E)ARFCN, PCI, bandwidth |
+| **Signal history** | Live RSRP and SINR charts for the last 10 minutes, with CSV export |
+| **Known sites (eNodeB)** | Enter the eNodeB IDs of the sites near you, see which ones you receive and lock to them. Learns PCI and EARFCN by itself |
+| **Cell scan & force connect** | Collects neighbour cells for 18 s and locks to one of them with a click |
+| **Network mode** | Auto, 5G NSA, 5G SA, 5G + LTE, LTE only, 3G only, custom |
+| **LTE / 5G bands** | Pick any combination of bands and lock it. 5G locks can apply to SA, NSA or both, can be undone, and the panel reports whether 5G comes up |
+| **Cell lock** | Lock/unlock an LTE cell (PCI + EARFCN) or a 5G cell (PCI + ARFCN + band + SCS), reconnect the WAN without rebooting |
+| **Traffic** | Live speed, session and monthly totals, counter reset |
+| **SMS inbox** | Read received messages and mark them as read |
+| **Connected devices** | Name, IP and MAC of LAN and Wi-Fi clients |
+| **DNS & APN** | One-click DNS (Cloudflare, Quad9, Google, AdGuard or custom), with separate IPv4 and IPv6 servers. Uses its own APN profile and rolls back if the connection does not return |
+| **Device info** | SIM, IMSI, IMEI, firmware versions, LAN IP, WAN IPv6, GPS |
+| **Advanced** | Bridge mode, ARP proxy, hidden elements and pages, automatic login, signal report, backup of the eNodeB list, reboot |
+
+The panel has a light and a dark theme, can be dragged and minimized, and remembers its layout.
 
 ---
 
@@ -34,61 +54,119 @@ A floating control panel injected directly into the router's web UI that exposes
 - Router: **ZTE MC889** (or MC888)  
   *(may work on other ZTE CPE devices with the same firmware structure)*
 - A userscript manager installed in your browser:
-  - [Tampermonkey](https://www.tampermonkey.net/) ← recommended
-  - [Violentmonkey](https://violentmonkey.github.io/)
+  - [Violentmonkey](https://violentmonkey.github.io/) ← recommended
+  - [Tampermonkey](https://www.tampermonkey.net/)
 
 ---
 
 ## Installation
 
-1. Install **Tampermonkey** from your browser's extension store.
-2. Open the Tampermonkey dashboard → **Create a new script**.
-3. Delete the default template, paste the entire content of `ZTE Advanced Router Panel.user.js` and save.
-4. Navigate to your router IP: [http://192.168.192.1](http://192.168.192.1).
-5. Log in — the panel appears automatically in the top-left corner.
+1. Install one of the userscript managers above.
+2. Open **[ZTE Advanced Router Panel.user.js](https://github.com/Cerix/zte-advanced-router-panel/raw/main/ZTE%20Advanced%20Router%20Panel.user.js)** and confirm the installation.  
+   If nothing pops up, create a new script in the manager and paste the whole content of the file.
+3. Open your router's page, for example [http://192.168.192.1](http://192.168.192.1).
+4. Log in: the panel appears in the top-left corner.
 
-> **Tip:** use the **🔑 Auto Login** button in the Advanced section to save your password hash in a cookie so the panel logs in automatically on every visit.
+**Updating from an older version:** replace the old script instead of adding a second one, then reload the
+router page. The version is shown at the bottom of the panel.
+
+> **Tip:** use **🔑 Auto login** in the Advanced section to log in automatically on every visit. It stores a hash of the password in the browser (localStorage). The hash is enough to log in to the router, so do not use it on a shared computer.
 
 ---
 
-## Configuration 
-At the top of the script change @match Ip with your custom one.
+## Configuration
 
-That's the only setting most users will want to touch.
+These router addresses work out of the box: `192.168.192.1`, `192.168.0.1`, `192.168.1.1`, `192.168.8.1`,
+`192.168.254.1`. For another one, add a `@match` line at the top of the script.
 
-These are already set by default:
+---
 
-| IP | Router |
+## Finding known eNodeBs
+
+The router tells the eNodeB only of the cell it is connected to. For the others it gives just PCI and
+EARFCN, so the panel links the two by itself:
+
+- **Learning:** every time the router connects to a cell, the panel remembers its eNodeB, PCI and EARFCN.
+- **Probable match:** a cell with the same PCI as a learned one, on another frequency, is usually the same site.
+- **Operator:** PCIs do not tell the operator, frequencies do. A cell on a frequency the router has already used
+  is marked as yours; on any other one you may not be able to connect.
+- **Explore other bands:** if the router always picks the same cell, this allows one LTE band at a time,
+  learns the cell found on each, then restores your bands. Internet drops meanwhile. If the page is closed
+  halfway, the panel offers to restore the bands the next time it opens.
+
+Exploring cannot reach a second cell on the same band: use "Lock" on it for that. Double-check PCI and EARFCN
+first, because the firmware warns that a wrong cell lock may be unrecoverable.
+
+The list and the learned cells stay in your browser and are never part of reports or CSV exports. Only the backup file
+contains them: keep it private.
+
+## Changing DNS
+
+Pick a provider in **DNS & APN**, or **Custom…** for your own servers. The panel copies the APN profile in use
+into a separate one called `PanelDNS`, so your profiles are not modified, and restarts the connection. If it does
+not come back within about a minute, the previous profile is restored: keep the page open until the final message.
+**Previous DNS** goes back at any time.
+
+Devices and browsers with their own DNS settings ignore the router's.
+
+## Unlocking 5G bands
+
+In **5G bands** choose SA, NSA or both, then **Unlock**. The panel watches for about 90 seconds and reports whether
+5G comes up. In NSA mode 5G often activates only under traffic, so start a download meanwhile.
+**Restore previous 5G lock** undoes the last change. Unlocking lets the router use more bands; it does not
+improve the signal.
+
+## Backup
+
+**Advanced → Backup** exports the eNodeB list, learned cells and preferences. Importing merges them with the current
+ones. The file has no password, but it reveals your area.
+
+---
+
+## Status
+
+| | |
 |---|---|
-| `192.168.192.1` | Generic ZTE |
-| `192.168.0.1` | Generic ZTE |
-| `192.168.1.1` | Generic ZTE |
-| `192.168.8.1` | Generic ZTE |
-| `192.168.254.1` | Generic ZTE |
+| **Used on a real MC889** | Login, signal, charts, cell scan, SMS, connected devices, band exploration |
+| **6.x version tested only against a simulated router** | DNS change, 5G band unlock and restore, LTE band lock buttons, 5G cell unlock, WAN reconnect |
+| **Not tested in 6.x** | Setting a cell lock, bridge mode, ARP proxy, reboot |
 
-
-
+Reports are welcome in the [issues](https://github.com/Cerix/zte-advanced-router-panel/issues): include model and firmware, but
+**remove IMEI, IMSI, serial number, phone number, IP addresses and location** from text and screenshots.
 
 ## Notes
 
-- All communication is over HTTP on the local network — never exposed to the internet.
-- The script does not collect or transmit any data externally.
+- Use it at your own risk, on a router you own. Band and cell locks can leave you without a connection.
+- The script talks only to the router, over plain HTTP on the local network. It does not collect or send data elsewhere.
+  External links, such as the GPS position on Google Maps, open only when you click them.
 - Band locking and cell locking changes persist after reboot.  
   Always note your original band lock value before experimenting.
 - Tested on firmware `BD_WINDTREITMC889V1.0.0B10` / Web UI `WEB_WINDTREITMC889V1.0.0B08`.
 
 ---
 
-## Support the project
+## Development
 
-If this panel was helpful to you, consider a small tip ☕ 
-[buymeacoffee.com/cerix](https://buymeacoffee.com/cerix)
+`ZTE Advanced Router Panel.user.js` is generated: edit the files in `src/` instead.
 
-There is a small `CFG` block you can edit:
-
-```js
-var CFG = {
-  bmac: true,   // set to false to hide the Buy Me a Coffee banner
-  ...
-};
+```bash
+npm install
+npm test         # unit tests
+npm run build    # regenerates the userscript
+npm run watch    # rebuilds on every change
 ```
+
+| Folder | Content |
+|---|---|
+| `src/router/` | HTTP API, login, field lists |
+| `src/radio/` | Pure parsers for cells and bands |
+| `src/features/` | Band lock, cell lock, scan, SMS, history... |
+| `src/ui/` | Panel, dialogs, chart, styles |
+
+Options such as polling intervals are in `src/config.js`; the version is in `package.json`.
+
+Planned work is in [TODO.md](TODO.md).
+
+## License
+
+[MIT](LICENSE)

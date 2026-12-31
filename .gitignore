@@ -1,0 +1,7 @@
+node_modules/
+dist/
+# never commit credentials or router dumps
+*.password
+password
+.env*
+*.local.*
