@@ -127,8 +127,8 @@ ones. The file has no password, but it reveals your area.
 
 | | |
 |---|---|
-| **Used on a real MC889** | Login, signal, charts, cell scan, SMS, connected devices, band exploration |
-| **6.x version tested only against a simulated router** | DNS change, 5G band unlock and restore, LTE band lock buttons, 5G cell unlock, WAN reconnect |
+| **Used on a real MC889** | Login, signal, charts, cell scan, SMS, connected devices, band exploration, DNS change |
+| **6.x version tested only against a simulated router** | DNS rollback, 5G band unlock and restore, LTE band lock buttons, 5G cell unlock, WAN reconnect |
 | **Not tested in 6.x** | Setting a cell lock, bridge mode, ARP proxy, reboot |
 
 Reports are welcome in the [issues](https://github.com/Cerix/zte-advanced-router-panel/issues): include model and firmware, but
