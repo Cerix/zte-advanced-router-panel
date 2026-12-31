@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         ZTE Advanced Router Panel
 // @namespace    Cerix
-// @version      2026-v6.2.2
+// @version      2026-v6.2.3
 // @description  ZTE signal monitor: eNodeB, signal history, BTS scan, band lock, cell lock, bridge mode, DNS, NR CA, SMS, traffic stats, device info
 // @author       Cerix
+// @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMxNTU3YjAiLz48ZyBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS13aWR0aD0iNSI+PHBhdGggZD0iTTIzIDI1YTEyLjcgMTIuNyAwIDAgMSAxOCAwIiBzdHJva2U9IiNmZmYiLz48cGF0aCBkPSJNMTUuNSAxN2EyMy4zIDIzLjMgMCAwIDEgMzMgMCIgc3Ryb2tlPSIjZmY3YTJmIi8+PC9nPjxwYXRoIGQ9Ik0zMiAzMXYxMCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxyZWN0IHg9IjkiIHk9IjM4IiB3aWR0aD0iNDYiIGhlaWdodD0iMTciIHJ4PSI1IiBmaWxsPSIjZmZmIi8+PGNpcmNsZSBjeD0iMTguNSIgY3k9IjQ2LjUiIHI9IjMuNSIgZmlsbD0iIzFmYTg0ZiIvPjxwYXRoIGQ9Ik0yOSA0Ni41aDE3IiBzdHJva2U9IiMxNTU3YjAiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PC9zdmc+
 // @match        http://192.168.192.1/*
 // @match        http://192.168.0.1/*
 // @match        http://192.168.1.1/*
@@ -19,7 +20,7 @@
 (() => {
   // src/config.js
   var CFG = {
-    version: false ? "dev" : "2026-v6.2.2",
+    version: false ? "dev" : "2026-v6.2.3",
     // set by build.mjs
     bmac: true,
     // false hides the Buy Me a Coffee banner

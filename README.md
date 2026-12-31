@@ -1,7 +1,9 @@
+<img src="img/icon.svg" width="72" alt="">
+
 # ZTE Advanced Router Panel
 
 **Userscript for ZTE MC888 / MC889**  
-Version 2026-v6.2.2 — by [Cerix](https://github.com/Cerix)
+Version 2026-v6.2.3 — by [Cerix](https://github.com/Cerix)
 
 A floating control panel injected directly into the router's web UI that exposes signal data, band locking, cell locking, traffic statistics and device info that the stock firmware hides or makes hard to reach.
 

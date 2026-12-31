@@ -7,6 +7,8 @@ const HOSTS = ["192.168.192.1", "192.168.0.1", "192.168.1.1", "192.168.8.1", "19
 
 const { version: semver } = JSON.parse(await readFile("package.json", "utf8"));
 const version = `2026-v${semver.replace(/\.0$/, "")}`;
+// Embedded, so it also shows without internet access.
+const icon = Buffer.from((await readFile("img/icon.svg", "utf8")).replace(/>\s+</g, "><").trim()).toString("base64");
 
 const banner = `// ==UserScript==
 // @name         ZTE Advanced Router Panel
@@ -14,6 +16,7 @@ const banner = `// ==UserScript==
 // @version      ${version}
 // @description  ZTE signal monitor: eNodeB, signal history, BTS scan, band lock, cell lock, bridge mode, DNS, NR CA, SMS, traffic stats, device info
 // @author       Cerix
+// @icon         data:image/svg+xml;base64,${icon}
 ${HOSTS.map((h) => `// @match        http://${h}/*`).join("\n")}
 // @grant        none
 // @run-at       document-idle

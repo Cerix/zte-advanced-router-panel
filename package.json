@@ -1,6 +1,6 @@
 {
   "name": "zte-advanced-router-panel",
-  "version": "6.2.2",
+  "version": "6.2.3",
   "private": true,
   "description": "Userscript control panel for ZTE MC888 / MC889 routers",
   "type": "module",
